@@ -1,7 +1,8 @@
 """静的評価関数を担当するモジュール。
 
 評価値は先手視点で、歩を約100とする単位で返す。
-駒の価値、位置のボーナス、持ち駒の価値、玉の安全度から構成する。
+駒の価値、位置のボーナス、持ち駒の価値、玉の安全度、大駒の利きの
+広さ、敵玉への接近から構成する。
 位置のボーナスは先手視点の座標にそろえて計算し、先後の対称性を保つ。
 """
 
@@ -26,6 +27,14 @@ HAND_VALUES = {
 
 _DEFENDER_TYPES = (GOLD, SILVER, PPAWN, PLANCE, PKNIGHT, PSILVER)
 _DEFENDER_BONUS = 22
+
+_BISHOP_DIRS = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+_ROOK_DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+_ACTIVITY_PER_SQUARE = 4
+
+_PROXIMITY_TYPES = (GOLD, SILVER, PPAWN, PLANCE, PKNIGHT, PSILVER)
+_PROXIMITY_PER_STEP = 3
+_BIG_PROXIMITY_PER_STEP = 2
 
 
 def _positional_bonus(piece_type, xx, yy):
@@ -73,8 +82,38 @@ def _king_safety(board, color):
     return count * _DEFENDER_BONUS
 
 
+def _slider_activity(board, x, y, directions):
+    """(x, y) の駒が directions 方向へ利かせているマスの数を返す。
+
+    駒にぶつかるマスまでを数え、その先は数えない。
+    """
+    count = 0
+    for dx, dy in directions:
+        nx, ny = x + dx, y + dy
+        while 0 <= nx < 9 and 0 <= ny < 9:
+            count += 1
+            if board.squares[ny * 9 + nx] != 0:
+                break
+            nx += dx
+            ny += dy
+    return count
+
+
+def _proximity_bonus(piece_type, x, y, enemy_king_sq):
+    """敵玉への近さに応じたボーナスを返す。寄せの形を促すための項。"""
+    kx, ky = enemy_king_sq % 9, enemy_king_sq // 9
+    distance = abs(x - kx) + abs(y - ky)
+    steps = max(0, 6 - distance)
+    if piece_type in _PROXIMITY_TYPES:
+        return steps * _PROXIMITY_PER_STEP
+    if piece_type in (HORSE, DRAGON):
+        return steps * _BIG_PROXIMITY_PER_STEP
+    return 0
+
+
 def evaluate(board):
     """局面を先手視点で評価する。正が先手有利、負が後手有利。"""
+    king_sqs = {SENTE: board.king_square(SENTE), -SENTE: board.king_square(-SENTE)}
     total = 0
     for sq, piece in enumerate(board.squares):
         if piece == 0:
@@ -85,6 +124,13 @@ def evaluate(board):
         xx = x if color == SENTE else 8 - x
         yy = y if color == SENTE else 8 - y
         value = PIECE_VALUES[piece_type] + _positional_bonus(piece_type, xx, yy)
+        value += _proximity_bonus(piece_type, x, y, king_sqs[-color])
+        if piece_type in (BISHOP, HORSE):
+            value += _slider_activity(board, x, y, _BISHOP_DIRS) \
+                * _ACTIVITY_PER_SQUARE
+        elif piece_type in (ROOK, DRAGON):
+            value += _slider_activity(board, x, y, _ROOK_DIRS) \
+                * _ACTIVITY_PER_SQUARE
         total += color * value
     for color in (SENTE, -SENTE):
         hand = board.hands[color]

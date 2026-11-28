@@ -38,6 +38,18 @@ class TestEvaluate(unittest.TestCase):
         promoted = Board.from_sfen("4k4/9/9/9/4+B4/9/9/9/4K4 b - 1")
         self.assertGreater(evaluate(promoted), evaluate(plain))
 
+    def test_rook_activity_scores_higher_in_center(self):
+        # why: 大駒の利きの広さを評価できないと、働いていない大駒を放置してしまうため
+        center = Board.from_sfen("4k4/9/9/9/4R4/9/9/9/4K4 b - 1")
+        corner = Board.from_sfen("4k4/9/9/9/9/9/9/9/R3K4 b - 1")
+        self.assertGreater(evaluate(center), evaluate(corner))
+
+    def test_gold_near_enemy_king_scores_higher(self):
+        # why: 敵玉への寄せを評価できないと、詰め切る手前に攻めが止まってしまうため
+        near = Board.from_sfen("4k4/9/4G4/9/9/9/9/9/K8 b - 1")
+        far = Board.from_sfen("4k4/9/9/9/9/9/9/9/K7G b - 1")
+        self.assertGreater(evaluate(near), evaluate(far))
+
     def test_king_prefers_defenders_nearby(self):
         # why: 玉の安全度を評価できないと、囲いの意味を理解できないエンジンになるため
         guarded = Board.from_sfen("4k4/9/9/9/9/9/9/3G5/3GK4 b - 1")
