@@ -172,4 +172,87 @@ mod tests {
         let sfen = "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28";
         assert_eq!(evaluate(&Board::from_sfen(sfen)), 1709);
     }
+
+    // why: 駒種ごとの盤上の価値と位置項を1つずつ切り分けて確認し、
+    // 駒価値の取り違えや位置項の係数ミスを検出できるようにする。
+    // 玉同士の項が相殺する配置（5aと5i）を使い、対象の駒は中央に置く。
+    #[test]
+    fn piece_values_at_center() {
+        let cases = [
+            ("4k4/9/9/9/4P4/9/9/9/4K4 b - 1", 118),
+            ("4k4/9/9/9/4L4/9/9/9/4K4 b - 1", 306),
+            ("4k4/9/9/9/4N4/9/9/9/4K4 b - 1", 334),
+            ("4k4/9/9/9/4S4/9/9/9/4K4 b - 1", 464),
+            ("4k4/9/9/9/4G4/9/9/9/4K4 b - 1", 508),
+            ("4k4/9/9/9/4B4/9/9/9/4K4 b - 1", 912),
+            ("4k4/9/9/9/4R4/9/9/9/4K4 b - 1", 956),
+            ("4k4/9/9/9/4+P4/9/9/9/4K4 b - 1", 538),
+            ("4k4/9/9/9/4+B4/9/9/9/4K4 b - 1", 1146),
+            ("4k4/9/9/9/4+R4/9/9/9/4K4 b - 1", 1234),
+        ];
+        for (sfen, expected) in cases {
+            assert_eq!(evaluate(&Board::from_sfen(sfen)), expected, "{sfen}");
+        }
+    }
+
+    // why: 持ち駒の価値は盤上の価値と別表であり、全種1枚ずつの合計と
+    // 枚数の効き、後手の持ち駒が負になることを確認する。
+    #[test]
+    fn hand_piece_values() {
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b RBGSNLP 1")),
+            3610
+        );
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b 2P 1")),
+            220
+        );
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b r 1")),
+            -950
+        );
+    }
+
+    // why: 玉の安全度は隣接する金銀系の守り駒を数える。先手・後手
+    // どちらの玉でも守り駒1枚で金自身の評価に22が加わることを
+    // 確認し、先後や符号の取り違えを検出する。
+    #[test]
+    fn king_safety_counts_adjacent_defenders() {
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/9/9/9/9/9/9/5G3/4K4 b - 1")),
+            521
+        );
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/3g5/9/9/9/9/9/9/4K4 b - 1")),
+            -521
+        );
+    }
+
+    // why: 大駒の利き数は遮る駒の手前までを数える。角の斜めを歩で
+    // 遮った場合に利き数が減ることを、歩自身の評価と合わせて確認する。
+    #[test]
+    fn slider_activity_stops_at_blocker() {
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/9/6P2/9/4B4/9/9/9/4K4 b - 1")),
+            1040
+        );
+    }
+
+    // why: 歩の前進ボーナスと、敵玉への接近ボーナスの境界
+    // （距離6では加算されない）を確認する。
+    #[test]
+    fn pawn_advance_and_proximity_boundary() {
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/9/4P4/9/9/9/9/9/4K4 b - 1")),
+            136
+        );
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/4P4/9/9/9/9/9/9/4K4 b - 1")),
+            145
+        );
+        assert_eq!(
+            evaluate(&Board::from_sfen("4k4/9/9/9/9/9/4S4/9/4K4 b - 1")),
+            456
+        );
+    }
 }
