@@ -283,6 +283,8 @@ pub struct Board {
     pub move_number: u32,
     /// 局面のZobristハッシュ。
     pub hash: u64,
+    /// 両玉のマス。[手番の添字]。探索と評価で頻繁に使うため保持する。
+    pub king_sqs: [usize; 2],
     /// 初期局面から現在までのハッシュ履歴。千日手判定に使う。
     pub history: Vec<u64>,
     undo: Vec<(u16, i8)>,
@@ -297,6 +299,7 @@ impl Default for Board {
             turn: SENTE,
             move_number: 1,
             hash: 0,
+            king_sqs: [0, 0],
             history: vec![0],
             undo: Vec::new(),
         }
@@ -361,6 +364,14 @@ impl Board {
         }
         board.hash = board.compute_hash();
         board.history = vec![board.hash];
+        for color in [SENTE, GOTE] {
+            let target = color * KING;
+            board.king_sqs[color_index(color)] = board
+                .squares
+                .iter()
+                .position(|&p| p == target)
+                .unwrap_or(0);
+        }
         board
     }
 
@@ -442,10 +453,9 @@ impl Board {
         h
     }
 
-    /// 指定した側の玉のマスを返す。
+    /// 指定した側の玉のマスを返す（保持している値を返す）。
     pub fn king_square(&self, color: i8) -> usize {
-        let target = color * KING;
-        self.squares.iter().position(|&p| p == target).unwrap()
+        self.king_sqs[color_index(color)]
     }
 
     /// 指定した側の玉に王手がかかっているかを返す。
@@ -742,6 +752,9 @@ impl Board {
             }
             self.squares[frm as usize] = EMPTY;
             self.hash ^= ZOBRIST.piece[(piece + 14) as usize][frm as usize];
+            if piece.abs() == KING {
+                self.king_sqs[ci] = to;
+            }
             let new_piece = if move_is_promotion(m) {
                 color * promote_to(piece.abs())
             } else {
@@ -791,6 +804,9 @@ impl Board {
             self.hash ^= ZOBRIST.piece[(new_piece + 14) as usize][to];
             self.squares[to] = EMPTY;
             self.squares[frm as usize] = piece;
+            if piece.abs() == KING {
+                self.king_sqs[ci] = frm as usize;
+            }
             self.hash ^= ZOBRIST.piece[(piece + 14) as usize][frm as usize];
             if captured != EMPTY {
                 let cap_type = captured.abs();

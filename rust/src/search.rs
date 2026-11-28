@@ -3,7 +3,6 @@
 //! キラー手・履歴による手の並び替え、静止探索のデルタプルーニング、
 //! 王手局面での探索延長、千日手は2回目の出現を引き分けとして扱う。
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::board::{
@@ -19,8 +18,14 @@ const INF: i32 = 10_000_000;
 #[derive(Debug)]
 struct Timeout;
 
+/// 置換表のエントリ数。ハッシュの下位ビットで引く固定長表にする。
+const TT_SIZE: usize = 1 << 21;
+const TT_MASK: u64 = (TT_SIZE - 1) as u64;
+
 #[derive(Clone, Copy)]
 struct TTEntry {
+    /// 局面ハッシュ全体。衝突の検出に使う（0は空きを表す）。
+    hash: u64,
     depth: i32,
     /// 0=exact、1=lower、2=upper。
     flag: u8,
@@ -28,9 +33,20 @@ struct TTEntry {
     best_move: u16,
 }
 
+impl TTEntry {
+    /// 空きエントリ。
+    const EMPTY: TTEntry = TTEntry {
+        hash: 0,
+        depth: -1,
+        flag: 0,
+        value: 0,
+        best_move: 0,
+    };
+}
+
 /// 探索器。局面を渡して最善手と評価値を得る。
 pub struct Searcher {
-    tt: HashMap<u64, TTEntry>,
+    tt: Vec<TTEntry>,
     killers: Vec<[u16; 2]>,
     history: Vec<i32>,
     /// 探索したノード数（直近の search_bestmove の分）。
@@ -43,7 +59,7 @@ impl Default for Searcher {
     /// 置換表と統計、手の並び替え用の履歴を初期化する。
     fn default() -> Self {
         Searcher {
-            tt: HashMap::new(),
+            tt: vec![TTEntry::EMPTY; TT_SIZE],
             killers: Vec::new(),
             history: vec![0; 65536],
             nodes: 0,
@@ -167,8 +183,9 @@ impl Searcher {
             return self.quiescence(board, alpha, beta, ply);
         }
         let mut tt_move = None;
-        if let Some(e) = self.tt.get(&board.hash) {
-            let e = *e;
+        let slot = &self.tt[(board.hash & TT_MASK) as usize];
+        if slot.hash == board.hash {
+            let e = *slot;
             if e.depth >= depth {
                 if e.flag == 0 {
                     return Ok(e.value);
@@ -238,15 +255,16 @@ impl Searcher {
         } else {
             0
         };
-        self.tt.insert(
-            board.hash,
-            TTEntry {
+        let slot = &mut self.tt[(board.hash & TT_MASK) as usize];
+        if slot.hash != board.hash || depth >= slot.depth {
+            *slot = TTEntry {
+                hash: board.hash,
                 depth,
                 flag,
                 value: best_score,
                 best_move: best_move.unwrap_or(0),
-            },
-        );
+            };
+        }
         Ok(best_score)
     }
 
@@ -355,33 +373,37 @@ impl Searcher {
             [u16::MAX, u16::MAX]
         };
         let history = &self.history;
-        let key = |m: u16| -> i64 {
-            let mut score: i64 = 0;
-            if tt_move == Some(m) {
-                score += 100_000_000;
-            }
-            if !move_is_drop(m) {
-                let victim = board.squares[move_to_sq(m)];
-                if victim != 0 {
-                    let attacker = board.squares[move_from_sq(m) as usize];
-                    score += 10_000_000
-                        + piece_value(victim.abs()) as i64 * 16
-                        - piece_value(attacker.abs()) as i64;
+        // キーは比較のたびに計算せず、先に全手分を1回だけ計算する。
+        let mut keyed: Vec<(i64, u16)> = moves
+            .drain(..)
+            .map(|m| {
+                let mut score: i64 = 0;
+                if tt_move == Some(m) {
+                    score += 100_000_000;
                 }
-            }
-            if m == killers[0] {
-                score += 1_000_000;
-            } else if m == killers[1] {
-                score += 1_000_000 - 1000;
-            }
-            if move_is_promotion(m) {
-                score += 100_000;
-            }
-            score += history[m as usize] as i64;
-            score
-        };
-        moves.sort_by(|&a, &b| key(b).cmp(&key(a)));
-        moves
+                if !move_is_drop(m) {
+                    let victim = board.squares[move_to_sq(m)];
+                    if victim != 0 {
+                        let attacker = board.squares[move_from_sq(m) as usize];
+                        score += 10_000_000
+                            + piece_value(victim.abs()) as i64 * 16
+                            - piece_value(attacker.abs()) as i64;
+                    }
+                }
+                if m == killers[0] {
+                    score += 1_000_000;
+                } else if m == killers[1] {
+                    score += 1_000_000 - 1000;
+                }
+                if move_is_promotion(m) {
+                    score += 100_000;
+                }
+                score += history[m as usize] as i64;
+                (score, m)
+            })
+            .collect();
+        keyed.sort_by(|a, b| b.0.cmp(&a.0));
+        keyed.into_iter().map(|(_, m)| m).collect()
     }
 }
 
