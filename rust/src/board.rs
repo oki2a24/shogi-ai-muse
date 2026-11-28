@@ -129,7 +129,7 @@ fn letter_to_piece(ch: char) -> i8 {
 }
 
 /// 成り先の駒種を返す（成れない駒種は 0）。
-fn promote_to(piece_type: i8) -> i8 {
+pub fn promote_to(piece_type: i8) -> i8 {
     match piece_type {
         PAWN => PPAWN,
         LANCE => PLANCE,

@@ -3,3 +3,4 @@ __pycache__/
 tools/data/
 cpp/shogi-ai-cpp
 rust/target/
+rust/nnue_weights.json

@@ -6,10 +6,11 @@
 use std::time::{Duration, Instant};
 
 use crate::board::{
-    move_from_sq, move_is_drop, move_is_promotion, move_to_sq, Board,
+    demote_to, hand_index, move_drop_type, move_from_sq, move_is_drop,
+    move_is_promotion, move_to_sq, promote_to, Board, KING, SENTE,
 };
 use crate::evaluate::{evaluate, piece_value};
-use crate::nnue::{extract_features, Network};
+use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, L1};
 
 /// 詰みのスコア。これより絶対値が大きい評価値は詰み筋を表す。
 pub const MATE_SCORE: i32 = 1_000_000;
@@ -49,8 +50,8 @@ impl TTEntry {
 pub enum Evaluator {
     /// 手作り評価（evaluate.rs）。
     Handcrafted,
-    /// 学習型評価（NNUE）。
-    Nnue(Network),
+    /// 学習型評価（NNUE、推論用f32版）。
+    Nnue(InferenceNet),
 }
 
 /// 探索器。局面を渡して最善手と評価値を得る。
@@ -63,6 +64,8 @@ pub struct Searcher {
     deadline: Option<Instant>,
     node_limit: Option<u64>,
     evaluator: Evaluator,
+    /// NNUE用アキュムレータのスタック。探索の深さに対応する。
+    acc_stack: Vec<[f32; L1 * 2]>,
 }
 
 impl Default for Searcher {
@@ -76,6 +79,7 @@ impl Default for Searcher {
             deadline: None,
             node_limit: None,
             evaluator: Evaluator::Handcrafted,
+            acc_stack: Vec::new(),
         }
     }
 }
@@ -87,10 +91,113 @@ impl Searcher {
     }
 
     /// 局面を先手視点で評価する（設定された評価関数による）。
+    ///
+    /// NNUEの場合はアキュムレータスタックの最上段から計算する。
     fn eval(&self, board: &Board) -> i32 {
         match &self.evaluator {
             Evaluator::Handcrafted => evaluate(board),
-            Evaluator::Nnue(net) => net.forward(&extract_features(board)).round() as i32,
+            Evaluator::Nnue(net) => match self.acc_stack.last() {
+                Some(acc) => net.forward_acc(acc).round() as i32,
+                None => net.forward_acc(&net.accumulate(board)).round() as i32,
+            },
+        }
+    }
+
+    /// アキュムレータを維持しながら着手する。
+    ///
+    /// NNUE使用時、動いた駒と持ち駒の増減に関わる特徴だけを差分で
+    /// 更新する。玉が動いた視点は相対位置が全て変わるため、その
+    /// 半分だけ着手後の盤面から計算し直す。手作り評価では盤面のみ。
+    fn do_move(&mut self, board: &mut Board, m: u16) {
+        let Evaluator::Nnue(net) = &self.evaluator else {
+            board.make_move(m);
+            return;
+        };
+        let mut acc = *self.acc_stack.last().unwrap();
+        let color = board.turn;
+        let from = move_from_sq(m);
+        let to = move_to_sq(m);
+        let is_drop = move_is_drop(m);
+        let captured = if is_drop { 0 } else { board.squares[to] };
+        let mover = if is_drop {
+            move_drop_type(m) * color
+        } else {
+            board.squares[from as usize]
+        };
+        let king_move = mover.abs() == KING;
+        for perspective in [SENTE, -SENTE] {
+            if king_move && perspective == color {
+                continue;
+            }
+            let king_sq = board.king_square(perspective);
+            if !is_drop && !king_move {
+                let f = piece_feature(perspective, king_sq, from as usize, mover);
+                net.acc_add(&mut acc, f, -1.0);
+            }
+            if captured != 0 {
+                let f = piece_feature(perspective, king_sq, to, captured);
+                net.acc_add(&mut acc, f, -1.0);
+                let demoted = demote_to(captured.abs());
+                let base = if demoted != 0 { demoted } else { captured.abs() };
+                if let Some(order) = hand_order(base) {
+                    let is_enemy = color != perspective;
+                    let pre = board.hands[if color == SENTE { 0 } else { 1 }]
+                        [hand_index(base) as usize] as usize;
+                    if pre >= 1 {
+                        let f = hand_feature(perspective, is_enemy, order, pre);
+                        net.acc_add(&mut acc, f, -1.0);
+                    }
+                    let f = hand_feature(perspective, is_enemy, order, pre + 1);
+                    net.acc_add(&mut acc, f, 1.0);
+                }
+            }
+            if is_drop {
+                let base = mover.abs();
+                if let Some(order) = hand_order(base) {
+                    let is_enemy = color != perspective;
+                    let pre = board.hands[if color == SENTE { 0 } else { 1 }]
+                        [hand_index(base) as usize] as usize;
+                    let f = hand_feature(perspective, is_enemy, order, pre);
+                    net.acc_add(&mut acc, f, -1.0);
+                    if pre >= 2 {
+                        let f = hand_feature(perspective, is_enemy, order, pre - 1);
+                        net.acc_add(&mut acc, f, 1.0);
+                    }
+                }
+            }
+            if !king_move {
+                let placed = if move_is_promotion(m) {
+                    promote_to(mover.abs()) * color
+                } else {
+                    mover
+                };
+                let f = piece_feature(perspective, king_sq, to, placed);
+                net.acc_add(&mut acc, f, 1.0);
+            }
+        }
+        board.make_move(m);
+        if king_move {
+            let half = net.refresh_half(board, color);
+            let offset = if color == SENTE { 0 } else { L1 };
+            acc[offset..offset + L1].copy_from_slice(&half);
+        }
+        self.acc_stack.push(acc);
+    }
+
+    /// アキュムレータを維持しながらヌルムーブする（特徴は不変）。
+    fn do_null(&mut self, board: &mut Board) {
+        board.make_null_move();
+        if let Evaluator::Nnue(_) = self.evaluator {
+            let top = *self.acc_stack.last().unwrap();
+            self.acc_stack.push(top);
+        }
+    }
+
+    /// do_move / do_null を取り消す。
+    fn undo_move(&mut self, board: &mut Board) {
+        board.unmake_move();
+        if let Evaluator::Nnue(_) = self.evaluator {
+            self.acc_stack.pop();
         }
     }
 
@@ -115,6 +222,13 @@ impl Searcher {
         if legal.is_empty() {
             return (None, -MATE_SCORE);
         }
+        let root_acc = match &self.evaluator {
+            Evaluator::Nnue(net) => Some(net.accumulate(board)),
+            Evaluator::Handcrafted => None,
+        };
+        if let Some(acc) = root_acc {
+            self.acc_stack.push(acc);
+        }
         let mut best_move = Some(legal[0]);
         let mut best_score = -INF;
         for depth in 1..=max_depth {
@@ -130,6 +244,9 @@ impl Searcher {
             if best_score.abs() > MATE_SCORE - 1000 {
                 break;
             }
+        }
+        if root_acc.is_some() {
+            self.acc_stack.pop();
         }
         (best_move, best_score)
     }
@@ -163,7 +280,7 @@ impl Searcher {
         let legal = board.legal_moves();
         let moves = self.ordered_moves(board, legal, None, 0);
         for m in moves {
-            board.make_move(m);
+            self.do_move(board, m);
             let result = if first {
                 first = false;
                 self.negamax(board, depth - 1, -INF, -alpha, 1, true)
@@ -177,7 +294,7 @@ impl Searcher {
                     other => other.map(|s| -s),
                 }
             };
-            board.unmake_move();
+            self.undo_move(board);
             let score = result?;
             if score > best_score {
                 best_move = Some(m);
@@ -245,7 +362,7 @@ impl Searcher {
             && board.turn as i32 * self.eval(board) >= beta
         {
             let reduction = 2 + depth / 4;
-            board.make_null_move();
+            self.do_null(board);
             let result = self.negamax(
                 board,
                 depth - 1 - reduction,
@@ -254,7 +371,7 @@ impl Searcher {
                 ply + 1,
                 false,
             );
-            board.unmake_move();
+            self.undo_move(board);
             if -result? >= beta {
                 return Ok(beta);
             }
@@ -276,7 +393,7 @@ impl Searcher {
                 && !is_capture(board, m)
                 && !move_is_promotion(m)
                 && !move_is_drop(m);
-            board.make_move(m);
+            self.do_move(board, m);
             let result = if first {
                 first = false;
                 self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
@@ -321,7 +438,7 @@ impl Searcher {
                     Err(e) => Err(e),
                 }
             };
-            board.unmake_move();
+            self.undo_move(board);
             let score = result?;
             if score > best_score {
                 best_score = score;
@@ -375,9 +492,9 @@ impl Searcher {
             }
             let mut best = -INF;
             for m in self.ordered_moves(board, moves, None, ply) {
-                board.make_move(m);
+                self.do_move(board, m);
                 let result = self.quiescence(board, -beta, -alpha, ply + 1);
-                board.unmake_move();
+                self.undo_move(board);
                 let score = -result?;
                 if score > best {
                     best = score;
@@ -414,13 +531,13 @@ impl Searcher {
                     continue;
                 }
             }
-            board.make_move(m);
+            self.do_move(board, m);
             if board.is_attacked(board.king_square(color), -color) {
-                board.unmake_move();
+                self.undo_move(board);
                 continue;
             }
             let result = self.quiescence(board, -beta, -alpha, ply + 1);
-            board.unmake_move();
+            self.undo_move(board);
             let score = -result?;
             if score > best {
                 best = score;
@@ -539,5 +656,52 @@ mod tests {
         let (m, score) = searcher.search_bestmove(&mut board, 4, None, None);
         assert_eq!(move_to_usi(m.unwrap()), "7g7f");
         assert_eq!(score, 0);
+    }
+
+    // why: NNUEの差分アキュムレータが、全計算したアキュムレータと
+    // 常に一致しなければ、探索中の評価が静かに壊れる。玉の移動・
+    // 駒を取る手・打つ手が頻出する疎な局面でランダムに指し進め、
+    // 着手と取り消しのたびに全計算と比較する。
+    #[test]
+    fn accumulator_matches_full_recompute() {
+        use crate::nnue::{Network, Rng};
+        let net = InferenceNet::from_network(&Network::new(1));
+        let mut searcher = Searcher::default();
+        searcher.set_evaluator(Evaluator::Nnue(InferenceNet::from_network(
+            &Network::new(1),
+        )));
+        let mut board =
+            Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b G2S2LP2p 1");
+        let check = |searcher: &Searcher, board: &Board| {
+            let full = net.accumulate(board);
+            let top = searcher.acc_stack.last().unwrap();
+            for j in 0..L1 * 2 {
+                assert!(
+                    (full[j] - top[j]).abs() < 1e-3,
+                    "acc mismatch at {j}: full={} incremental={}",
+                    full[j],
+                    top[j]
+                );
+            }
+        };
+        searcher.acc_stack.push(net.accumulate(&board));
+        check(&searcher, &board);
+        let mut rng = Rng::new(42);
+        let mut played = Vec::new();
+        for _ in 0..120 {
+            let legal = board.legal_moves();
+            if legal.is_empty() {
+                break;
+            }
+            let m = legal[rng.below(legal.len())];
+            searcher.do_move(&mut board, m);
+            played.push(m);
+            check(&searcher, &board);
+        }
+        while played.pop().is_some() {
+            searcher.undo_move(&mut board);
+            check(&searcher, &board);
+        }
+        assert_eq!(searcher.acc_stack.len(), 1);
     }
 }

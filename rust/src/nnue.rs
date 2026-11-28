@@ -36,6 +36,45 @@ const HAND_CAPS: [usize; 7] = [2, 2, 2, 2, 2, 2, 4];
 /// 持ち駒特徴の開始位置。HAND_TYPESの順。
 const HAND_OFFSETS: [usize; 7] = [0, 2, 4, 6, 8, 10, 12];
 
+/// 指定視点での、盤上の駒1枚分の特徴量インデックスを返す。
+///
+/// king_sq は視点側の玉の位置（回転前の座標）。sq と piece は
+/// 回転前の盤面座標と符号付き駒種。
+pub fn piece_feature(perspective: i8, king_sq: usize, sq: usize, piece: i8) -> usize {
+    let base = if perspective == SENTE { 0 } else { INPUT_HALF };
+    let (mut kx, mut ky) = ((king_sq % 9) as i32, (king_sq / 9) as i32);
+    let (x, y) = ((sq % 9) as i32, (sq / 9) as i32);
+    let (px, py, own) = if perspective == SENTE {
+        (x, y, piece > 0)
+    } else {
+        kx = 8 - kx;
+        ky = 8 - ky;
+        (8 - x, 8 - y, piece < 0)
+    };
+    let code = TYPE_INDEX[piece.abs() as usize] + if own { 0 } else { 13 };
+    let rel_y = py - ky + 8;
+    let rel_x = (px - kx).abs();
+    base + (code as usize * 17 + rel_y as usize) * 9 + rel_x as usize
+}
+
+/// 指定視点での、持ち駒の特徴量インデックスを返す。
+///
+/// order は HAND_TYPES 内の位置、count はその駒の持ち駒数（1以上）。
+pub fn hand_feature(perspective: i8, is_enemy: bool, order: usize, count: usize) -> usize {
+    let base = if perspective == SENTE { 0 } else { INPUT_HALF };
+    let bucket = count.min(HAND_CAPS[order]) - 1;
+    base + BOARD_FEATURES
+        + if is_enemy { 16 } else { 0 }
+        + HAND_OFFSETS[order]
+        + bucket
+}
+
+/// 駒種（符号付き）から HAND_TYPES 内の位置を返す。持ち駒にならない
+/// 駒種（玉・成り駒）では None を返す。
+pub fn hand_order(piece_type: i8) -> Option<usize> {
+    HAND_TYPES.iter().position(|&t| t == piece_type)
+}
+
 /// 局面から有効な特徴量のインデックス列を返す。
 ///
 /// 玉を除く盤上の全駒と持ち駒が、先手玉の視点と後手玉の視点の
@@ -44,31 +83,13 @@ const HAND_OFFSETS: [usize; 7] = [0, 2, 4, 6, 8, 10, 12];
 pub fn extract_features(board: &Board) -> Vec<u32> {
     let mut features = Vec::with_capacity(80);
     for perspective in [SENTE, -SENTE] {
-        let base = if perspective == SENTE { 0 } else { INPUT_HALF };
         let king_sq = board.king_square(perspective);
-        let (mut kx, mut ky) = ((king_sq % 9) as i32, (king_sq / 9) as i32);
-        if perspective != SENTE {
-            kx = 8 - kx;
-            ky = 8 - ky;
-        }
         for (sq, &piece) in board.squares.iter().enumerate() {
             if piece == 0 || piece.abs() == KING {
                 continue;
             }
-            let (x, y) = ((sq % 9) as i32, (sq / 9) as i32);
-            let (px, py, own) = if perspective == SENTE {
-                (x, y, piece > 0)
-            } else {
-                (8 - x, 8 - y, piece < 0)
-            };
-            let code = TYPE_INDEX[piece.abs() as usize] + if own { 0 } else { 13 };
-            let rel_y = py - ky + 8;
-            let rel_x = (px - kx).abs();
-            features.push(
-                (base + (code as usize * 17 + rel_y as usize) * 9 + rel_x as usize) as u32,
-            );
+            features.push(piece_feature(perspective, king_sq, sq, piece) as u32);
         }
-        let hand_base = base + BOARD_FEATURES;
         for (is_enemy, color) in [(false, perspective), (true, -perspective)] {
             let hand = &board.hands[if color == SENTE { 0 } else { 1 }];
             for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
@@ -76,12 +97,7 @@ pub fn extract_features(board: &Board) -> Vec<u32> {
                 if count == 0 {
                     continue;
                 }
-                let bucket = count.min(HAND_CAPS[i]) - 1;
-                let idx = hand_base
-                    + if is_enemy { 16 } else { 0 }
-                    + HAND_OFFSETS[i]
-                    + bucket;
-                features.push(idx as u32);
+                features.push(hand_feature(perspective, is_enemy, i, count) as u32);
             }
         }
     }
@@ -432,6 +448,129 @@ impl Network {
         w4.copy_from_slice(&w4_vec);
         let b4 = get("b4")?.as_number()?;
         Ok(Network { w1, b1, w2, b2, w3, b3, w4, b4 })
+    }
+}
+
+/// 推論専用のネットワーク（f32版）。探索中の高速な評価に使う。
+///
+/// 学習は f64 の Network で行い、読み込み時にこちらへ変換する。
+/// 第1層はアキュムレータとして差分更新できるため、着手・取り消しに
+/// 伴う再計算を「動いた駒の特徴だけ」に抑えられる。
+pub struct InferenceNet {
+    w1: Vec<[f32; L1]>,
+    b1: [f32; L1 * 2],
+    w2: Vec<[f32; L1 * 2]>,
+    b2: [f32; HIDDEN],
+    w3: Vec<[f32; HIDDEN]>,
+    b3: [f32; HIDDEN],
+    w4: [f32; HIDDEN],
+    b4: f32,
+}
+
+impl InferenceNet {
+    /// 学習用ネットワーク（f64）から推論用（f32）へ変換する。
+    pub fn from_network(net: &Network) -> InferenceNet {
+        fn cast_vec<const N: usize>(rows: &[[f64; N]]) -> Vec<[f32; N]> {
+            rows.iter()
+                .map(|row| {
+                    let mut out = [0.0f32; N];
+                    for (i, v) in row.iter().enumerate() {
+                        out[i] = *v as f32;
+                    }
+                    out
+                })
+                .collect()
+        }
+        fn cast_arr<const N: usize>(values: &[f64; N]) -> [f32; N] {
+            let mut out = [0.0f32; N];
+            for (i, v) in values.iter().enumerate() {
+                out[i] = *v as f32;
+            }
+            out
+        }
+        InferenceNet {
+            w1: cast_vec(&net.w1),
+            b1: cast_arr(&net.b1),
+            w2: cast_vec(&net.w2),
+            b2: cast_arr(&net.b2),
+            w3: cast_vec(&net.w3),
+            b3: cast_arr(&net.b3),
+            w4: cast_arr(&net.w4),
+            b4: net.b4 as f32,
+        }
+    }
+
+    /// 局面のアキュムレータをゼロから計算する。
+    pub fn accumulate(&self, board: &Board) -> [f32; L1 * 2] {
+        let mut acc = self.b1;
+        for f in extract_features(board) {
+            self.acc_add(&mut acc, f as usize, 1.0);
+        }
+        acc
+    }
+
+    /// 指定視点の半分だけを局面から計算し直す（玉が動いたとき用）。
+    pub fn refresh_half(&self, board: &Board, perspective: i8) -> [f32; L1] {
+        let mut half = [0.0f32; L1];
+        for j in 0..L1 {
+            half[j] = self.b1[if perspective == SENTE { j } else { L1 + j }];
+        }
+        let king_sq = board.king_square(perspective);
+        for (sq, &piece) in board.squares.iter().enumerate() {
+            if piece == 0 || piece.abs() == KING {
+                continue;
+            }
+            let f = piece_feature(perspective, king_sq, sq, piece);
+            let row = &self.w1[f];
+            for j in 0..L1 {
+                half[j] += row[j];
+            }
+        }
+        for (is_enemy, color) in [(false, perspective), (true, -perspective)] {
+            let hand = &board.hands[if color == SENTE { 0 } else { 1 }];
+            for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+                let count = hand[hand_index(piece_type) as usize] as usize;
+                if count == 0 {
+                    continue;
+                }
+                let f = hand_feature(perspective, is_enemy, i, count);
+                let row = &self.w1[f];
+                for j in 0..L1 {
+                    half[j] += row[j];
+                }
+            }
+        }
+        half
+    }
+
+    /// アキュムレータへ特徴量の重み行を加える（sign=-1.0で引く）。
+    pub fn acc_add(&self, acc: &mut [f32; L1 * 2], feature: usize, sign: f32) {
+        let row = &self.w1[feature];
+        let half = if feature < INPUT_HALF { 0 } else { L1 };
+        for j in 0..L1 {
+            acc[half + j] += sign * row[j];
+        }
+    }
+
+    /// アキュムレータから後段を計算し、先手視点の評価値を返す。
+    pub fn forward_acc(&self, acc: &[f32; L1 * 2]) -> f32 {
+        let mut h1 = [0.0f32; HIDDEN];
+        for i in 0..HIDDEN {
+            let mut sum = self.b2[i];
+            for k in 0..L1 * 2 {
+                sum += self.w2[i][k] * acc[k];
+            }
+            h1[i] = sum.max(0.0);
+        }
+        let mut out = self.b4;
+        for i in 0..HIDDEN {
+            let mut sum = self.b3[i];
+            for k in 0..HIDDEN {
+                sum += self.w3[i][k] * h1[k];
+            }
+            out += self.w4[i] * sum.max(0.0);
+        }
+        out
     }
 }
 

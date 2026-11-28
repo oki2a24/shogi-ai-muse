@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
 use shogi_ai_rs::board::{self, move_to_usi, Board, STARTPOS_SFEN};
-use shogi_ai_rs::nnue::Network;
+use shogi_ai_rs::nnue::{InferenceNet, Network};
 use shogi_ai_rs::search::{Evaluator, Searcher};
 use shogi_ai_rs::{book, evaluate};
 
@@ -50,7 +50,7 @@ impl Engine {
         let mut searcher = Searcher::default();
         if let Some(path) = find_nnue_weights() {
             if let Ok(net) = Network::load(&path) {
-                searcher.set_evaluator(Evaluator::Nnue(net));
+                searcher.set_evaluator(Evaluator::Nnue(InferenceNet::from_network(&net)));
             }
         }
         Engine {
