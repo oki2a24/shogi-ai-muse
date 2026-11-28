@@ -1,0 +1,874 @@
+//! 盤面表現、SFENの読み書き、合法手生成を担当するモジュール（Rust版）。
+//!
+//! Python版（shogi_ai/board.py）と同じ意味論で実装する。
+//! 座標系は sq = y * 9 + x。x は 0 が 9筋、8 が 1筋、
+//! y は 0 が一段目、8 が九段目であり、SFENの記述順と一致する。
+//! 駒は符号付き整数で表し、正が先手、負が後手、絶対値が駒種を表す。
+
+/// 先手を表す符号。
+pub const SENTE: i8 = 1;
+/// 後手を表す符号。
+pub const GOTE: i8 = -1;
+/// 空きマス。
+pub const EMPTY: i8 = 0;
+
+/// 歩。
+pub const PAWN: i8 = 1;
+/// 香。
+pub const LANCE: i8 = 2;
+/// 桂。
+pub const KNIGHT: i8 = 3;
+/// 銀。
+pub const SILVER: i8 = 4;
+/// 金。
+pub const GOLD: i8 = 5;
+/// 角。
+pub const BISHOP: i8 = 6;
+/// 飛。
+pub const ROOK: i8 = 7;
+/// 玉。
+pub const KING: i8 = 8;
+/// と金。
+pub const PPAWN: i8 = 9;
+/// 成香。
+pub const PLANCE: i8 = 10;
+/// 成桂。
+pub const PKNIGHT: i8 = 11;
+/// 成銀。
+pub const PSILVER: i8 = 12;
+/// 馬。
+pub const HORSE: i8 = 13;
+/// 龍。
+pub const DRAGON: i8 = 14;
+
+/// 持ち駒の並び順（飛・角・金・銀・桂・香・歩）。
+pub const HAND_TYPES: [i8; 7] = [ROOK, BISHOP, GOLD, SILVER, KNIGHT, LANCE, PAWN];
+
+/// 駒種から持ち駒配列の位置を返す（持ち駒にならない駒種は -1）。
+pub fn hand_index(piece_type: i8) -> i32 {
+    match piece_type {
+        ROOK => 0,
+        BISHOP => 1,
+        GOLD => 2,
+        SILVER => 3,
+        KNIGHT => 4,
+        LANCE => 5,
+        PAWN => 6,
+        _ => -1,
+    }
+}
+
+/// 初期局面のSFEN。
+pub const STARTPOS_SFEN: &str =
+    "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+
+/// 打ち手の移動元に使う基数。from = DROP_BASE + 持ち駒位置 で打ち手を表す。
+pub const DROP_BASE: u16 = 81;
+
+/// 手から移動先のマスを取り出す。
+pub fn move_to_sq(m: u16) -> usize {
+    (m & 0x7F) as usize
+}
+
+/// 手から移動元（打ち手では DROP_BASE + 持ち駒位置）を取り出す。
+pub fn move_from_sq(m: u16) -> u16 {
+    (m >> 7) & 0x7F
+}
+
+/// 手が成りかどうかを返す。
+pub fn move_is_promotion(m: u16) -> bool {
+    m & (1 << 14) != 0
+}
+
+/// 手が持ち駒を打つ手かどうかを返す。
+pub fn move_is_drop(m: u16) -> bool {
+    move_from_sq(m) >= DROP_BASE
+}
+
+/// 打ち手で打つ駒種を返す。
+pub fn move_drop_type(m: u16) -> i8 {
+    HAND_TYPES[(move_from_sq(m) - DROP_BASE) as usize]
+}
+
+/// 手の構成要素を整数に詰める。
+pub fn pack_move(frm: u16, to: u16, promote: bool) -> u16 {
+    to | (frm << 7) | if promote { 1 << 14 } else { 0 }
+}
+
+/// 駒種のSFEN文字を返す。
+fn piece_letter(piece_type: i8) -> char {
+    match piece_type {
+        PAWN => 'P',
+        LANCE => 'L',
+        KNIGHT => 'N',
+        SILVER => 'S',
+        GOLD => 'G',
+        BISHOP => 'B',
+        ROOK => 'R',
+        KING => 'K',
+        _ => '?',
+    }
+}
+
+/// SFEN文字から駒種を返す。
+fn letter_to_piece(ch: char) -> i8 {
+    match ch.to_ascii_uppercase() {
+        'P' => PAWN,
+        'L' => LANCE,
+        'N' => KNIGHT,
+        'S' => SILVER,
+        'G' => GOLD,
+        'B' => BISHOP,
+        'R' => ROOK,
+        'K' => KING,
+        _ => EMPTY,
+    }
+}
+
+/// 成り先の駒種を返す（成れない駒種は 0）。
+fn promote_to(piece_type: i8) -> i8 {
+    match piece_type {
+        PAWN => PPAWN,
+        LANCE => PLANCE,
+        KNIGHT => PKNIGHT,
+        SILVER => PSILVER,
+        BISHOP => HORSE,
+        ROOK => DRAGON,
+        _ => 0,
+    }
+}
+
+/// 成り駒から元の駒種を返す（成り駒でなければ 0）。
+fn demote_to(piece_type: i8) -> i8 {
+    match piece_type {
+        PPAWN => PAWN,
+        PLANCE => LANCE,
+        PKNIGHT => KNIGHT,
+        PSILVER => SILVER,
+        HORSE => BISHOP,
+        DRAGON => ROOK,
+        _ => 0,
+    }
+}
+
+/// 駒種が成れるかどうかを返す。
+fn is_promotable(piece_type: i8) -> bool {
+    matches!(piece_type, PAWN | LANCE | KNIGHT | SILVER | BISHOP | ROOK)
+}
+
+/// 先手から見た1マスの移動量の一覧を返す。後手は dy の符号を反転して使う。
+fn step_moves(piece_type: i8) -> &'static [(i32, i32)] {
+    match piece_type {
+        PAWN => &[(0, -1)],
+        KNIGHT => &[(-1, -2), (1, -2)],
+        SILVER => &[(0, -1), (-1, -1), (1, -1), (-1, 1), (1, 1)],
+        GOLD | PPAWN | PLANCE | PKNIGHT | PSILVER => {
+            &[(0, -1), (-1, -1), (1, -1), (-1, 0), (1, 0), (0, 1)]
+        }
+        KING => &[
+            (-1, -1), (0, -1), (1, -1), (-1, 0),
+            (1, 0), (-1, 1), (0, 1), (1, 1),
+        ],
+        HORSE => &[(0, -1), (0, 1), (-1, 0), (1, 0)],
+        DRAGON => &[(-1, -1), (1, -1), (-1, 1), (1, 1)],
+        _ => &[],
+    }
+}
+
+/// 駒種の滑り移動の方向一覧を返す。
+fn slide_moves(piece_type: i8) -> &'static [(i32, i32)] {
+    match piece_type {
+        LANCE => &[(0, -1)],
+        BISHOP | HORSE => &[(-1, -1), (1, -1), (-1, 1), (1, 1)],
+        ROOK | DRAGON => &[(0, -1), (0, 1), (-1, 0), (1, 0)],
+        _ => &[],
+    }
+}
+
+/// マス番号をUSIのマス表記（例: 7f）に変換する。
+pub fn square_to_usi(sq: usize) -> String {
+    let mut s = String::with_capacity(2);
+    s.push(char::from_digit(9 - (sq % 9) as u32, 10).unwrap());
+    s.push((b'a' + (sq / 9) as u8) as char);
+    s
+}
+
+/// 手をUSI文字列に変換する。
+pub fn move_to_usi(m: u16) -> String {
+    let to = square_to_usi(move_to_sq(m));
+    if move_is_drop(m) {
+        return format!("{}*{}", piece_letter(move_drop_type(m)), to);
+    }
+    let mut usi = format!("{}{}", square_to_usi(move_from_sq(m) as usize), to);
+    if move_is_promotion(m) {
+        usi.push('+');
+    }
+    usi
+}
+
+// Zobristハッシュ用の乱数表。固定種の splitmix64 でコンパイル時に生成する。
+struct Zobrist {
+    piece: [[u64; 81]; 29],
+    hand: [[[u64; 19]; 7]; 2],
+    side: u64,
+}
+
+const fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+const ZOBRIST: Zobrist = {
+    let mut state: u64 = 20261128;
+    let mut piece = [[0u64; 81]; 29];
+    let mut i = 0;
+    while i < 29 {
+        let mut j = 0;
+        while j < 81 {
+            piece[i][j] = splitmix64(&mut state);
+            j += 1;
+        }
+        i += 1;
+    }
+    let mut hand = [[[0u64; 19]; 7]; 2];
+    let mut c = 0;
+    while c < 2 {
+        let mut t = 0;
+        while t < 7 {
+            let mut n = 0;
+            while n < 19 {
+                hand[c][t][n] = splitmix64(&mut state);
+                n += 1;
+            }
+            t += 1;
+        }
+        c += 1;
+    }
+    let side = splitmix64(&mut state);
+    Zobrist { piece, hand, side }
+};
+
+/// 手番をZobrist表の添字に変換する。
+fn color_index(color: i8) -> usize {
+    if color == SENTE { 0 } else { 1 }
+}
+
+/// 段 y が color 側にとって行き場のなくなる段かを返す。
+fn is_last_rank(color: i8, y: i32) -> bool {
+    if color == SENTE { y == 0 } else { y == 8 }
+}
+
+/// 段 y が桂の行き場のなくなる2段以内かを返す。
+fn is_last_two_ranks(color: i8, y: i32) -> bool {
+    if color == SENTE { y <= 1 } else { y >= 7 }
+}
+
+/// 将棋の局面を表す構造体。
+///
+/// 公開APIは SFEN の読み書き（from_sfen / to_sfen）、合法手生成
+/// （legal_moves）、手の実行と取り消し（make_move / unmake_move）、
+/// 王手判定（in_check）を中心とする。
+#[derive(Clone)]
+pub struct Board {
+    /// 盤上の駒。符号付きで、正が先手、負が後手、絶対値が駒種。
+    pub squares: [i8; 81],
+    /// 持ち駒。[手番の添字][持ち駒位置]。手番の添字は先手0・後手1。
+    pub hands: [[u8; 7]; 2],
+    /// 手番（SENTE または GOTE）。
+    pub turn: i8,
+    /// 手数。
+    pub move_number: u32,
+    /// 局面のZobristハッシュ。
+    pub hash: u64,
+    /// 初期局面から現在までのハッシュ履歴。千日手判定に使う。
+    pub history: Vec<u64>,
+    undo: Vec<(u16, i8)>,
+}
+
+impl Default for Board {
+    /// 空の盤面で初期化する。通常は from_sfen から生成する。
+    fn default() -> Self {
+        Board {
+            squares: [EMPTY; 81],
+            hands: [[0; 7]; 2],
+            turn: SENTE,
+            move_number: 1,
+            hash: 0,
+            history: vec![0],
+            undo: Vec::new(),
+        }
+    }
+}
+
+impl Board {
+    /// SFEN文字列から局面を生成する。
+    pub fn from_sfen(sfen: &str) -> Board {
+        let mut board = Board::default();
+        let parts: Vec<&str> = sfen.split_whitespace().collect();
+        let mut x: i32 = 0;
+        let mut y: i32 = 0;
+        let chars: Vec<char> = parts[0].chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[i];
+            if ch == '/' {
+                y += 1;
+                x = 0;
+                i += 1;
+                continue;
+            }
+            if ch.is_ascii_digit() {
+                x += ch.to_digit(10).unwrap() as i32;
+                i += 1;
+                continue;
+            }
+            let mut promoted = false;
+            let mut ch = ch;
+            if ch == '+' {
+                promoted = true;
+                i += 1;
+                ch = chars[i];
+            }
+            let mut piece_type = letter_to_piece(ch);
+            if promoted {
+                piece_type = promote_to(piece_type);
+            }
+            let color = if ch.is_ascii_uppercase() { SENTE } else { GOTE };
+            board.squares[(y * 9 + x) as usize] = color * piece_type;
+            x += 1;
+            i += 1;
+        }
+        board.turn = if parts.len() < 2 || parts[1] == "b" { SENTE } else { GOTE };
+        if parts.len() >= 3 && parts[2] != "-" {
+            let mut count: u8 = 0;
+            for ch in parts[2].chars() {
+                if ch.is_ascii_digit() {
+                    count = count * 10 + ch.to_digit(10).unwrap() as u8;
+                    continue;
+                }
+                let piece_type = letter_to_piece(ch);
+                let color = if ch.is_ascii_uppercase() { SENTE } else { GOTE };
+                let idx = hand_index(piece_type) as usize;
+                board.hands[color_index(color)][idx] = if count > 0 { count } else { 1 };
+                count = 0;
+            }
+        }
+        if parts.len() >= 4 {
+            board.move_number = parts[3].parse().unwrap_or(1);
+        }
+        board.hash = board.compute_hash();
+        board.history = vec![board.hash];
+        board
+    }
+
+    /// 局面をSFEN文字列に変換する。
+    pub fn to_sfen(&self) -> String {
+        let mut out = String::new();
+        for y in 0..9 {
+            if y > 0 {
+                out.push('/');
+            }
+            let mut empty = 0;
+            for x in 0..9 {
+                let piece = self.squares[y * 9 + x];
+                if piece == EMPTY {
+                    empty += 1;
+                    continue;
+                }
+                if empty > 0 {
+                    out.push(char::from_digit(empty, 10).unwrap());
+                    empty = 0;
+                }
+                let piece_type = piece.abs();
+                let mut letter = String::new();
+                let demoted = demote_to(piece_type);
+                if demoted != 0 {
+                    letter.push('+');
+                    letter.push(piece_letter(demoted));
+                } else {
+                    letter.push(piece_letter(piece_type));
+                }
+                if piece < 0 {
+                    letter = letter.to_ascii_lowercase();
+                }
+                out.push_str(&letter);
+            }
+            if empty > 0 {
+                out.push(char::from_digit(empty, 10).unwrap());
+            }
+        }
+        out.push_str(if self.turn == SENTE { " b " } else { " w " });
+        let mut hand_text = String::new();
+        for color in [SENTE, GOTE] {
+            for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+                let n = self.hands[color_index(color)][i];
+                if n > 0 {
+                    let mut letter = piece_letter(piece_type);
+                    if color == GOTE {
+                        letter = letter.to_ascii_lowercase();
+                    }
+                    if n > 1 {
+                        hand_text.push_str(&n.to_string());
+                    }
+                    hand_text.push(letter);
+                }
+            }
+        }
+        out.push_str(if hand_text.is_empty() { "-" } else { &hand_text });
+        out.push_str(&format!(" {}", self.move_number));
+        out
+    }
+
+    /// 局面全体からZobristハッシュを計算する。
+    fn compute_hash(&self) -> u64 {
+        let mut h = 0u64;
+        for (sq, &piece) in self.squares.iter().enumerate() {
+            if piece != EMPTY {
+                h ^= ZOBRIST.piece[(piece + 14) as usize][sq];
+            }
+        }
+        for color in [SENTE, GOTE] {
+            let ci = color_index(color);
+            for i in 0..7 {
+                h ^= ZOBRIST.hand[ci][i][self.hands[ci][i] as usize];
+            }
+        }
+        if self.turn == GOTE {
+            h ^= ZOBRIST.side;
+        }
+        h
+    }
+
+    /// 指定した側の玉のマスを返す。
+    pub fn king_square(&self, color: i8) -> usize {
+        let target = color * KING;
+        self.squares.iter().position(|&p| p == target).unwrap()
+    }
+
+    /// 指定した側の玉に王手がかかっているかを返す。
+    pub fn in_check(&self, color: i8) -> bool {
+        self.is_attacked(self.king_square(color), -color)
+    }
+
+    /// マス sq が by 側の駒に利いているかを返す。
+    pub fn is_attacked(&self, sq: usize, by: i8) -> bool {
+        let x = (sq % 9) as i32;
+        let y = (sq / 9) as i32;
+        let squares = &self.squares;
+        let at = |nx: i32, ny: i32| -> i8 {
+            if (0..9).contains(&nx) && (0..9).contains(&ny) {
+                squares[(ny * 9 + nx) as usize]
+            } else {
+                // 盤外はどの駒とも一致しない値で表す。
+                i8::MAX
+            }
+        };
+        let fwd = -(by as i32);
+        // 歩は手前1マス、桂は手前2マス。
+        if at(x, y - fwd) == by * PAWN {
+            return true;
+        }
+        let ny = y - 2 * fwd;
+        if at(x - 1, ny) == by * KNIGHT || at(x + 1, ny) == by * KNIGHT {
+            return true;
+        }
+        // 銀は斜めと前方。
+        for (dx, dy) in [(0, -fwd), (-1, -fwd), (1, -fwd), (-1, fwd), (1, fwd)] {
+            if at(x + dx, y + dy) == by * SILVER {
+                return true;
+            }
+        }
+        // 金と成り駒（金と同じ動き）。
+        for (dx, dy) in [(0, -fwd), (-1, -fwd), (1, -fwd), (-1, 0), (1, 0), (0, fwd)] {
+            let piece = at(x + dx, y + dy);
+            if piece != EMPTY && piece != i8::MAX && (piece > 0) == (by > 0) {
+                let t = piece.abs();
+                if t == GOLD || t == PPAWN || t == PLANCE || t == PKNIGHT || t == PSILVER {
+                    return true;
+                }
+            }
+        }
+        // 玉は周囲8マス。
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                if at(x + dx, y + dy) == by * KING {
+                    return true;
+                }
+            }
+        }
+        // 斜め方向: 角・馬と、隣接する龍。
+        for (dx, dy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            if at(x + dx, y + dy) == by * DRAGON {
+                return true;
+            }
+            let (mut nx, mut ny) = (x + dx, y + dy);
+            while (0..9).contains(&nx) && (0..9).contains(&ny) {
+                let piece = squares[(ny * 9 + nx) as usize];
+                if piece != EMPTY {
+                    if piece == by * BISHOP || piece == by * HORSE {
+                        return true;
+                    }
+                    break;
+                }
+                nx += dx;
+                ny += dy;
+            }
+        }
+        // 縦横方向: 飛・龍と、隣接する馬。
+        for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+            if at(x + dx, y + dy) == by * HORSE {
+                return true;
+            }
+            let (mut nx, mut ny) = (x + dx, y + dy);
+            while (0..9).contains(&nx) && (0..9).contains(&ny) {
+                let piece = squares[(ny * 9 + nx) as usize];
+                if piece != EMPTY {
+                    if piece == by * ROOK || piece == by * DRAGON {
+                        return true;
+                    }
+                    break;
+                }
+                nx += dx;
+                ny += dy;
+            }
+        }
+        // 香は前方への滑り。
+        let mut ny = y - fwd;
+        while (0..9).contains(&ny) {
+            let piece = squares[(ny * 9 + x) as usize];
+            if piece != EMPTY {
+                if piece == by * LANCE {
+                    return true;
+                }
+                break;
+            }
+            ny -= fwd;
+        }
+        false
+    }
+
+    /// 盤上の駒の移動手を追加する。成りの可否と強制成りを処理する。
+    fn append_board_move(
+        &self,
+        moves: &mut Vec<u16>,
+        color: i8,
+        frm: usize,
+        to: usize,
+        piece_type: i8,
+    ) {
+        let target = self.squares[to];
+        if target != EMPTY && (target > 0) == (color > 0) {
+            return;
+        }
+        if is_promotable(piece_type) {
+            let (in_zone, forced) = if color > 0 {
+                (
+                    frm < 27 || to < 27,
+                    ((piece_type == PAWN || piece_type == LANCE) && to / 9 == 0)
+                        || (piece_type == KNIGHT && to / 9 <= 1),
+                )
+            } else {
+                (
+                    frm >= 54 || to >= 54,
+                    ((piece_type == PAWN || piece_type == LANCE) && to / 9 == 8)
+                        || (piece_type == KNIGHT && to / 9 >= 7),
+                )
+            };
+            if in_zone {
+                if forced {
+                    moves.push(pack_move(frm as u16, to as u16, true));
+                } else {
+                    moves.push(pack_move(frm as u16, to as u16, false));
+                    moves.push(pack_move(frm as u16, to as u16, true));
+                }
+                return;
+            }
+        }
+        moves.push(pack_move(frm as u16, to as u16, false));
+    }
+
+    /// 筋 x に color 側の歩（未成）があるかを返す。二歩判定用。
+    fn file_has_unpromoted_pawn(&self, color: i8, x: usize) -> bool {
+        (0..9).any(|y| self.squares[y * 9 + x] == color * PAWN)
+    }
+
+    /// 玉の安全を除く制約を満たす手（疑似合法手）を生成する。
+    ///
+    /// 二歩と行き場のない駒の打ちはここで除外する。
+    /// 打ち歩詰めは合法手生成の段階で判定する。
+    pub fn pseudo_legal_moves(&self, color: i8, moves: &mut Vec<u16>) {
+        moves.clear();
+        for sq in 0..81usize {
+            let piece = self.squares[sq];
+            if piece == EMPTY || (piece > 0) != (color > 0) {
+                continue;
+            }
+            let piece_type = piece.abs();
+            let x = (sq % 9) as i32;
+            let y = (sq / 9) as i32;
+            for &(dx, dy) in step_moves(piece_type) {
+                let nx = x + dx;
+                let ny = y + dy * color as i32;
+                if (0..9).contains(&nx) && (0..9).contains(&ny) {
+                    self.append_board_move(
+                        moves, color, sq, (ny * 9 + nx) as usize, piece_type,
+                    );
+                }
+            }
+            for &(dx, dy) in slide_moves(piece_type) {
+                let mut nx = x + dx;
+                let mut ny = y + dy * color as i32;
+                while (0..9).contains(&nx) && (0..9).contains(&ny) {
+                    let to = (ny * 9 + nx) as usize;
+                    let target = self.squares[to];
+                    if target != EMPTY && (target > 0) == (color > 0) {
+                        break;
+                    }
+                    self.append_board_move(moves, color, sq, to, piece_type);
+                    if target != EMPTY {
+                        break;
+                    }
+                    nx += dx;
+                    ny += dy * color as i32;
+                }
+            }
+        }
+        let hand = &self.hands[color_index(color)];
+        for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+            if hand[i] == 0 {
+                continue;
+            }
+            for sq in 0..81usize {
+                if self.squares[sq] != EMPTY {
+                    continue;
+                }
+                let y = (sq / 9) as i32;
+                if (piece_type == PAWN || piece_type == LANCE)
+                    && is_last_rank(color, y)
+                {
+                    continue;
+                }
+                if piece_type == KNIGHT && is_last_two_ranks(color, y) {
+                    continue;
+                }
+                if piece_type == PAWN && self.file_has_unpromoted_pawn(color, sq % 9) {
+                    continue;
+                }
+                moves.push(pack_move(DROP_BASE + i as u16, sq as u16, false));
+            }
+        }
+    }
+
+    /// 現在の手番側に、玉の安全を満たす手が1つでもあるかを返す。
+    ///
+    /// 打ち歩詰め判定の補助であり、相手の逃げ手の有無だけを見るため、
+    /// 打ち歩詰めの再帰判定は行わない。
+    fn has_any_legal_move(&mut self) -> bool {
+        let color = self.turn;
+        let mut moves = Vec::new();
+        self.pseudo_legal_moves(color, &mut moves);
+        for m in moves {
+            self.make_move(m);
+            let ok = !self.is_attacked(self.king_square(color), -color);
+            self.unmake_move();
+            if ok {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 手番側の合法手の一覧を返す。打ち歩詰めもここで除外する。
+    pub fn legal_moves(&mut self) -> Vec<u16> {
+        let color = self.turn;
+        let mut pseudo = Vec::new();
+        self.pseudo_legal_moves(color, &mut pseudo);
+        let mut result = Vec::new();
+        for m in pseudo {
+            self.make_move(m);
+            if self.is_attacked(self.king_square(color), -color) {
+                self.unmake_move();
+                continue;
+            }
+            if move_is_drop(m)
+                && move_drop_type(m) == PAWN
+                && self.in_check(-color)
+                && !self.has_any_legal_move()
+            {
+                self.unmake_move();
+                continue;
+            }
+            result.push(m);
+            self.unmake_move();
+        }
+        result
+    }
+
+    /// 手を実行する。unmake_move で取り消せる。
+    pub fn make_move(&mut self, m: u16) {
+        let color = self.turn;
+        let to = move_to_sq(m);
+        let frm = move_from_sq(m);
+        let mut captured = EMPTY;
+        let ci = color_index(color);
+        if move_is_drop(m) {
+            let piece_type = move_drop_type(m);
+            let idx = hand_index(piece_type) as usize;
+            let old = self.hands[ci][idx];
+            self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
+                ^ ZOBRIST.hand[ci][idx][(old - 1) as usize];
+            self.hands[ci][idx] = old - 1;
+            self.squares[to] = color * piece_type;
+            self.hash ^= ZOBRIST.piece[(color * piece_type + 14) as usize][to];
+        } else {
+            let piece = self.squares[frm as usize];
+            captured = self.squares[to];
+            if captured != EMPTY {
+                let cap_type = captured.abs();
+                let demoted = demote_to(cap_type);
+                let base_type = if demoted != 0 { demoted } else { cap_type };
+                let idx = hand_index(base_type) as usize;
+                let old = self.hands[ci][idx];
+                self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
+                    ^ ZOBRIST.hand[ci][idx][(old + 1) as usize];
+                self.hands[ci][idx] = old + 1;
+                self.hash ^= ZOBRIST.piece[(captured + 14) as usize][to];
+            }
+            self.squares[frm as usize] = EMPTY;
+            self.hash ^= ZOBRIST.piece[(piece + 14) as usize][frm as usize];
+            let new_piece = if move_is_promotion(m) {
+                color * promote_to(piece.abs())
+            } else {
+                piece
+            };
+            self.squares[to] = new_piece;
+            self.hash ^= ZOBRIST.piece[(new_piece + 14) as usize][to];
+        }
+        self.hash ^= ZOBRIST.side;
+        self.turn = -color;
+        if color == GOTE {
+            self.move_number += 1;
+        }
+        self.undo.push((m, captured));
+        self.history.push(self.hash);
+    }
+
+    /// 直前の make_move を取り消す。
+    pub fn unmake_move(&mut self) {
+        let (m, captured) = self.undo.pop().unwrap();
+        self.history.pop();
+        let color = -self.turn;
+        if color == GOTE {
+            self.move_number -= 1;
+        }
+        self.turn = color;
+        self.hash ^= ZOBRIST.side;
+        let to = move_to_sq(m);
+        let frm = move_from_sq(m);
+        let ci = color_index(color);
+        if move_is_drop(m) {
+            let piece_type = move_drop_type(m);
+            let idx = hand_index(piece_type) as usize;
+            self.hash ^= ZOBRIST.piece[(color * piece_type + 14) as usize][to];
+            self.squares[to] = EMPTY;
+            let old = self.hands[ci][idx];
+            self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
+                ^ ZOBRIST.hand[ci][idx][(old + 1) as usize];
+            self.hands[ci][idx] = old + 1;
+        } else {
+            let new_piece = self.squares[to];
+            let piece = if move_is_promotion(m) {
+                color * demote_to(new_piece.abs())
+            } else {
+                new_piece
+            };
+            self.hash ^= ZOBRIST.piece[(new_piece + 14) as usize][to];
+            self.squares[to] = EMPTY;
+            self.squares[frm as usize] = piece;
+            self.hash ^= ZOBRIST.piece[(piece + 14) as usize][frm as usize];
+            if captured != EMPTY {
+                let cap_type = captured.abs();
+                let demoted = demote_to(cap_type);
+                let base_type = if demoted != 0 { demoted } else { cap_type };
+                let idx = hand_index(base_type) as usize;
+                let old = self.hands[ci][idx];
+                self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
+                    ^ ZOBRIST.hand[ci][idx][(old - 1) as usize];
+                self.hands[ci][idx] = old - 1;
+                self.squares[to] = captured;
+                self.hash ^= ZOBRIST.piece[(captured + 14) as usize][to];
+            }
+        }
+    }
+
+    /// USI文字列をこの局面における手に変換する。
+    pub fn parse_usi_move(&self, usi: &str) -> u16 {
+        let b = usi.as_bytes();
+        if usi.len() >= 2 && b[1] == b'*' {
+            let piece_type = letter_to_piece(b[0] as char);
+            let to = ((b[3] - b'a') as usize) * 9 + (9 - (b[2] - b'0') as usize);
+            return pack_move(DROP_BASE + hand_index(piece_type) as u16, to as u16, false);
+        }
+        let frm = ((b[1] - b'a') as usize) * 9 + (9 - (b[0] - b'0') as usize);
+        let to = ((b[3] - b'a') as usize) * 9 + (9 - (b[2] - b'0') as usize);
+        pack_move(frm as u16, to as u16, usi.len() > 4 && b[4] == b'+')
+    }
+}
+
+/// 深さ depth の perft（合法手の総数）を返す。手生成の検証用。
+pub fn perft(board: &mut Board, depth: u32) -> u64 {
+    if depth == 0 {
+        return 1;
+    }
+    let mut total = 0;
+    for m in board.legal_moves() {
+        board.make_move(m);
+        total += perft(board, depth - 1);
+        board.unmake_move();
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // why: 手生成の正しさは既知の perft 値でしか保証できないため、
+    // Python版と一致した値を固定する。
+    #[test]
+    fn perft_startpos() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        assert_eq!(perft(&mut board, 1), 30);
+        assert_eq!(perft(&mut board, 2), 900);
+        assert_eq!(perft(&mut board, 3), 25470);
+    }
+
+    // why: SFENの読み書きが往復で壊れないことを保証する
+    // （持ち駒と成り駒を含む局面で確認する）。
+    #[test]
+    fn sfen_roundtrip() {
+        let sfen = "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28";
+        assert_eq!(Board::from_sfen(sfen).to_sfen(), sfen);
+    }
+
+    // why: make/unmake を繰り返しても局面とハッシュが元に戻ることを
+    // 保証する（探索の前提条件）。
+    #[test]
+    fn make_unmake_restores() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let before = board.to_sfen();
+        let hash = board.hash;
+        for m in board.legal_moves() {
+            board.make_move(m);
+            board.unmake_move();
+            assert_eq!(board.to_sfen(), before);
+            assert_eq!(board.hash, hash);
+        }
+    }
+}
