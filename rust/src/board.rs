@@ -65,6 +65,9 @@ pub const STARTPOS_SFEN: &str =
 /// 打ち手の移動元に使う基数。from = DROP_BASE + 持ち駒位置 で打ち手を表す。
 pub const DROP_BASE: u16 = 81;
 
+/// ヌルムーブ（パス）を表す番兵の手。通常の手とは決して衝突しない。
+pub const NULL_MOVE: u16 = u16::MAX;
+
 /// 手から移動先のマスを取り出す。
 pub fn move_to_sq(m: u16) -> usize {
     (m & 0x7F) as usize
@@ -772,7 +775,21 @@ impl Board {
         self.history.push(self.hash);
     }
 
-    /// 直前の make_move を取り消す。
+    /// ヌルムーブ（手番だけを渡す）を行う。unmake_move で取り消せる。
+    ///
+    /// 将棋にパスは存在しないが、ヌルムーブ剪定の検証用に使う。
+    pub fn make_null_move(&mut self) {
+        let color = self.turn;
+        self.hash ^= ZOBRIST.side;
+        self.turn = -color;
+        if color == GOTE {
+            self.move_number += 1;
+        }
+        self.undo.push((NULL_MOVE, EMPTY));
+        self.history.push(self.hash);
+    }
+
+    /// 直前の make_move（または make_null_move）を取り消す。
     pub fn unmake_move(&mut self) {
         let (m, captured) = self.undo.pop().unwrap();
         self.history.pop();
@@ -782,6 +799,9 @@ impl Board {
         }
         self.turn = color;
         self.hash ^= ZOBRIST.side;
+        if m == NULL_MOVE {
+            return;
+        }
         let to = move_to_sq(m);
         let frm = move_from_sq(m);
         let ci = color_index(color);

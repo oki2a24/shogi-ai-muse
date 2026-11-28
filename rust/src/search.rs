@@ -142,12 +142,12 @@ impl Searcher {
             board.make_move(m);
             let result = if first {
                 first = false;
-                self.negamax(board, depth - 1, -INF, -alpha, 1)
+                self.negamax(board, depth - 1, -INF, -alpha, 1, true)
                     .map(|s| -s)
             } else {
-                match self.negamax(board, depth - 1, -alpha - 1, -alpha, 1) {
+                match self.negamax(board, depth - 1, -alpha - 1, -alpha, 1, true) {
                     Ok(s) if -s > alpha => {
-                        self.negamax(board, depth - 1, -INF, -alpha, 1)
+                        self.negamax(board, depth - 1, -INF, -alpha, 1, true)
                             .map(|s| -s)
                     }
                     other => other.map(|s| -s),
@@ -167,6 +167,8 @@ impl Searcher {
     }
 
     /// αβ剪定付きネガマックス探索。手番視点の評価値を返す。
+    ///
+    /// allow_null が真で条件を満たせば、ヌルムーブ剪定も行う。
     fn negamax(
         &mut self,
         board: &mut Board,
@@ -174,6 +176,7 @@ impl Searcher {
         mut alpha: i32,
         beta: i32,
         ply: i32,
+        allow_null: bool,
     ) -> Result<i32, Timeout> {
         self.check_limit()?;
         if ply > 0 && board.history.iter().filter(|&&h| h == board.hash).count() >= 2 {
@@ -203,9 +206,34 @@ impl Searcher {
         if moves.is_empty() {
             return Ok(-MATE_SCORE + ply);
         }
+        let in_check_now = board.in_check(board.turn);
         let mut depth = depth;
-        if board.in_check(board.turn) {
+        if in_check_now {
             depth += 1;
+        }
+        // ヌルムーブ剪定: 手番を渡してもβ以上なら、この局面は十分良い
+        // とみなして枝を切る。王手回避が絡む局面と詰み間際は対象外。
+        if allow_null
+            && !in_check_now
+            && ply > 0
+            && depth >= 3
+            && beta.abs() < MATE_SCORE - 1000
+            && board.turn as i32 * evaluate(board) >= beta
+        {
+            let reduction = 2 + depth / 4;
+            board.make_null_move();
+            let result = self.negamax(
+                board,
+                depth - 1 - reduction,
+                -beta,
+                -beta + 1,
+                ply + 1,
+                false,
+            );
+            board.unmake_move();
+            if -result? >= beta {
+                return Ok(beta);
+            }
         }
         let alpha_orig = alpha;
         let mut best_score = -INF;
@@ -215,14 +243,14 @@ impl Searcher {
             board.make_move(m);
             let result = if first {
                 first = false;
-                self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+                self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
                     .map(|s| -s)
             } else {
-                match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1) {
+                match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true) {
                     Ok(s) => {
                         let s = -s;
                         if alpha < s && s < beta {
-                            self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+                            self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
                                 .map(|s2| -s2)
                         } else {
                             Ok(s)
