@@ -38,7 +38,7 @@ def play_game(rng, nodes):
         legal = board.legal_moves()
         board.make_move(rng.choice(legal))
     result = 0.5
-    for ply in range(250):
+    for ply in range(200):
         legal = board.legal_moves()
         if not legal:
             result = 0.0 if board.turn > 0 else 1.0
@@ -51,6 +51,10 @@ def play_game(rng, nodes):
             break
         if score < -MATE_SCORE + 1000:
             result = 0.0 if board.turn > 0 else 1.0
+            break
+        if ply >= 40 and abs(score) > 2500:
+            # 形勢が決着していれば、勝敗を確定して打ち切る。
+            result = 1.0 if score * board.turn > 0 else 0.0
             break
         if ply >= 2 and not board.in_check(board.turn) \
                 and abs(score) < MATE_SCORE - 1000:
