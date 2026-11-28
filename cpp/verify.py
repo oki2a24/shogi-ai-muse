@@ -18,7 +18,8 @@ from shogi_ai.board import Board, STARTPOS_SFEN, perft
 from shogi_ai.evaluate import evaluate
 from shogi_ai.search import Searcher
 
-CPP = os.path.join(os.path.dirname(__file__), "shogi-ai-cpp")
+CPP = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(__file__), "shogi-ai-cpp")
 MIDGAME = ("ln1gkgsnl/1r5b1/pp1pppppp/2p3P2/9/2P6/"
            "PP1PPPPPP/1B5R1/LNSGKGSNL w - 1")
 
