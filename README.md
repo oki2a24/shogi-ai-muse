@@ -10,6 +10,17 @@
 - `shogi_ai/usi.py` — USIプロトコルの入出力と対局ループ
 - `tests/` — ユニットテスト
 
+## 使い方（USIエンジンとして）
+
+```
+python3 -m shogi_ai.usi
+```
+
+将棋GUI（将棋所・ShogiGUIなど）のエンジン登録で上記コマンドを指定すると
+対局できる。対応コマンドは usi / isready / usinewgame / position / go /
+quit で、go では depth・nodes・movetime・秒読み・持ち時間に対応する。
+探索は同期実行のため、探索中の stop には対応しない。
+
 ## テストの実行
 
 ```
