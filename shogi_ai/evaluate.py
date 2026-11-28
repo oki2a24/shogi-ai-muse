@@ -37,33 +37,6 @@ _PROXIMITY_PER_STEP = 3
 _BIG_PROXIMITY_PER_STEP = 2
 
 
-def _positional_bonus(piece_type, xx, yy):
-    """先手視点にそろえた座標 (xx, yy) における位置のボーナスを返す。
-
-    yy は 0 が敵陣の最奥、8 が自陣の最奥を表す。
-    """
-    center_file = 4 - abs(xx - 4)
-    if piece_type == PAWN:
-        return max(0, 6 - yy) * 9
-    if piece_type == LANCE:
-        return max(0, 6 - yy) * 3
-    if piece_type == KNIGHT:
-        return center_file * 3 + max(0, 5 - yy) * 2
-    if piece_type == SILVER:
-        return center_file * 4 + max(0, 5 - yy) * 2
-    if piece_type in (GOLD, PPAWN, PLANCE, PKNIGHT, PSILVER):
-        return center_file * 3
-    if piece_type in (BISHOP, HORSE):
-        return center_file * 5 + (4 - abs(yy - 4)) * 2
-    if piece_type == ROOK:
-        return center_file * 3
-    if piece_type == DRAGON:
-        return center_file * 4
-    if piece_type == KING:
-        return (yy - 4) * 10 if yy >= 4 else (yy - 4) * 30
-    return 0
-
-
 def _king_safety(board, color):
     """玉の周囲にいる味方の金・銀系の駒の数に応じた安全度を返す。"""
     king_sq = board.king_square(color)
@@ -99,23 +72,17 @@ def _slider_activity(board, x, y, directions):
     return count
 
 
-def _proximity_bonus(piece_type, x, y, enemy_king_sq):
-    """敵玉への近さに応じたボーナスを返す。寄せの形を促すための項。"""
-    kx, ky = enemy_king_sq % 9, enemy_king_sq // 9
-    distance = abs(x - kx) + abs(y - ky)
-    steps = max(0, 6 - distance)
-    if piece_type in _PROXIMITY_TYPES:
-        return steps * _PROXIMITY_PER_STEP
-    if piece_type in (HORSE, DRAGON):
-        return steps * _BIG_PROXIMITY_PER_STEP
-    return 0
-
-
 def evaluate(board):
-    """局面を先手視点で評価する。正が先手有利、負が後手有利。"""
+    """局面を先手視点で評価する。正が先手有利、負が後手有利。
+
+    探索から大量に呼ばれるため、位置ボーナスと接近ボーナスの
+    計算はこのループに埋め込んでいる（内容は各項の定義どおり）。
+    """
     king_sqs = {SENTE: board.king_square(SENTE), -SENTE: board.king_square(-SENTE)}
+    king_xy = {c: (sq % 9, sq // 9) for c, sq in king_sqs.items()}
+    squares = board.squares
     total = 0
-    for sq, piece in enumerate(board.squares):
+    for sq, piece in enumerate(squares):
         if piece == 0:
             continue
         piece_type = abs(piece)
@@ -123,8 +90,33 @@ def evaluate(board):
         x, y = sq % 9, sq // 9
         xx = x if color == SENTE else 8 - x
         yy = y if color == SENTE else 8 - y
-        value = PIECE_VALUES[piece_type] + _positional_bonus(piece_type, xx, yy)
-        value += _proximity_bonus(piece_type, x, y, king_sqs[-color])
+        value = PIECE_VALUES[piece_type]
+        center_file = 4 - abs(xx - 4)
+        if piece_type == PAWN:
+            value += max(0, 6 - yy) * 9
+        elif piece_type == LANCE:
+            value += max(0, 6 - yy) * 3
+        elif piece_type == KNIGHT:
+            value += center_file * 3 + max(0, 5 - yy) * 2
+        elif piece_type == SILVER:
+            value += center_file * 4 + max(0, 5 - yy) * 2
+        elif piece_type in (GOLD, PPAWN, PLANCE, PKNIGHT, PSILVER):
+            value += center_file * 3
+        elif piece_type in (BISHOP, HORSE):
+            value += center_file * 5 + (4 - abs(yy - 4)) * 2
+        elif piece_type == ROOK:
+            value += center_file * 3
+        elif piece_type == DRAGON:
+            value += center_file * 4
+        elif piece_type == KING:
+            value += (yy - 4) * 10 if yy >= 4 else (yy - 4) * 30
+        ekx, eky = king_xy[-color]
+        distance = abs(x - ekx) + abs(y - eky)
+        if distance < 6:
+            if piece_type in _PROXIMITY_TYPES:
+                value += (6 - distance) * _PROXIMITY_PER_STEP
+            elif piece_type in (HORSE, DRAGON):
+                value += (6 - distance) * _BIG_PROXIMITY_PER_STEP
         if piece_type in (BISHOP, HORSE):
             value += _slider_activity(board, x, y, _BISHOP_DIRS) \
                 * _ACTIVITY_PER_SQUARE

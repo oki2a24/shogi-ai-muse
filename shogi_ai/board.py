@@ -25,6 +25,20 @@ PROMOTE_TO = {
 }
 DEMOTE_TO = {v: k for k, v in PROMOTE_TO.items()}
 
+# 利き判定で使う、符号付き駒種の集合（手番の符号をキーにする）。
+_GOLD_LIKE = {
+    1: frozenset((GOLD, PPAWN, PLANCE, PKNIGHT, PSILVER)),
+    -1: frozenset((-GOLD, -PPAWN, -PLANCE, -PKNIGHT, -PSILVER)),
+}
+_BISHOP_LIKE = {
+    1: frozenset((BISHOP, HORSE)),
+    -1: frozenset((-BISHOP, -HORSE)),
+}
+_ROOK_LIKE = {
+    1: frozenset((ROOK, DRAGON)),
+    -1: frozenset((-ROOK, -DRAGON)),
+}
+
 STARTPOS_SFEN = (
     "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
 )
@@ -263,52 +277,76 @@ class Board:
         return self.is_attacked(self.king_square(color), -color)
 
     def is_attacked(self, sq, by):
-        """マス sq が by 側の駒に利いているかを返す。"""
+        """マス sq が by 側の駒に利いているかを返す。
+
+        探索の最頻出処理のため、隣接マスの参照は境界判定を
+        済ませてから直接インデックスで引く形にしている。
+        """
         x, y = sq % 9, sq // 9
         squares = self.squares
         fwd = -by
+        pawn = by * PAWN
+        knight = by * KNIGHT
+        silver = by * SILVER
+        king = by * KING
+        dragon = by * DRAGON
+        horse = by * HORSE
+        lance = by * LANCE
+        gold_like = _GOLD_LIKE[by]
+        bishop_like = _BISHOP_LIKE[by]
+        rook_like = _ROOK_LIKE[by]
 
-        def at(nx, ny):
-            if 0 <= nx < 9 and 0 <= ny < 9:
-                return squares[ny * 9 + nx]
-            return None
-
-        if at(x, y - fwd) == by * PAWN:
+        ny = y - fwd
+        if 0 <= ny < 9 and squares[ny * 9 + x] == pawn:
             return True
-        for dx in (-1, 1):
-            if at(x + dx, y - 2 * fwd) == by * KNIGHT:
+        ny = y - 2 * fwd
+        if 0 <= ny < 9:
+            row = ny * 9
+            if x > 0 and squares[row + x - 1] == knight:
+                return True
+            if x < 8 and squares[row + x + 1] == knight:
                 return True
         for dx, dy in ((0, -fwd), (-1, -fwd), (1, -fwd), (-1, fwd), (1, fwd)):
-            if at(x + dx, y + dy) == by * SILVER:
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < 9 and 0 <= ny < 9 \
+                    and squares[ny * 9 + nx] == silver:
                 return True
-        for dx, dy in ((0, -fwd), (-1, -fwd), (1, -fwd), (-1, 0), (1, 0), (0, fwd)):
-            piece = at(x + dx, y + dy)
-            if piece in (by * GOLD, by * PPAWN, by * PLANCE, by * PKNIGHT, by * PSILVER):
+        for dx, dy in ((0, -fwd), (-1, -fwd), (1, -fwd),
+                       (-1, 0), (1, 0), (0, fwd)):
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < 9 and 0 <= ny < 9 \
+                    and squares[ny * 9 + nx] in gold_like:
                 return True
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
-                if (dx, dy) != (0, 0) and at(x + dx, y + dy) == by * KING:
+                if dx == 0 and dy == 0:
+                    continue
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < 9 and 0 <= ny < 9 \
+                        and squares[ny * 9 + nx] == king:
                     return True
         for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-            if at(x + dx, y + dy) == by * DRAGON:
-                return True
             nx, ny = x + dx, y + dy
+            if 0 <= nx < 9 and 0 <= ny < 9 \
+                    and squares[ny * 9 + nx] == dragon:
+                return True
             while 0 <= nx < 9 and 0 <= ny < 9:
                 piece = squares[ny * 9 + nx]
                 if piece != EMPTY:
-                    if piece in (by * BISHOP, by * HORSE):
+                    if piece in bishop_like:
                         return True
                     break
                 nx += dx
                 ny += dy
         for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
-            if at(x + dx, y + dy) == by * HORSE:
-                return True
             nx, ny = x + dx, y + dy
+            if 0 <= nx < 9 and 0 <= ny < 9 \
+                    and squares[ny * 9 + nx] == horse:
+                return True
             while 0 <= nx < 9 and 0 <= ny < 9:
                 piece = squares[ny * 9 + nx]
                 if piece != EMPTY:
-                    if piece in (by * ROOK, by * DRAGON):
+                    if piece in rook_like:
                         return True
                     break
                 nx += dx
@@ -317,7 +355,7 @@ class Board:
         while 0 <= ny < 9:
             piece = squares[ny * 9 + x]
             if piece != EMPTY:
-                if piece == by * LANCE:
+                if piece == lance:
                     return True
                 break
             ny -= fwd
@@ -342,27 +380,39 @@ class Board:
         return y <= 1 if color == SENTE else y >= 7
 
     def _append_board_move(self, moves, color, frm, to, piece_type):
-        """盤上の駒の移動手を追加する。成りの可否と強制成りを処理する。"""
+        """盤上の駒の移動手を追加する。成りの可否と強制成りを処理する。
+
+        段の判定はマス番号の範囲判定に置き換えて高速化している
+        （先手の敵陣はマス番号27未満、後手の敵陣は54以上）。
+        """
         target = self.squares[to]
         if target != EMPTY and (target > 0) == (color > 0):
             return
-        if piece_type in PROMOTABLE and (
-            self._in_promotion_zone(color, frm // 9)
-            or self._in_promotion_zone(color, to // 9)
-        ):
-            to_y = to // 9
-            forced = (
-                piece_type in (PAWN, LANCE) and self._is_last_rank(color, to_y)
-            ) or (
-                piece_type == KNIGHT and self._is_last_two_ranks(color, to_y)
-            )
-            if forced:
-                moves.append(_pack_move(frm, to, True))
+        if piece_type in PROMOTABLE:
+            if color > 0:
+                in_zone = frm < 27 or to < 27
+                to_y = to // 9
+                forced = (
+                    piece_type in (PAWN, LANCE) and to_y == 0
+                ) or (
+                    piece_type == KNIGHT and to_y <= 1
+                )
             else:
-                moves.append(_pack_move(frm, to, False))
-                moves.append(_pack_move(frm, to, True))
-        else:
-            moves.append(_pack_move(frm, to, False))
+                in_zone = frm >= 54 or to >= 54
+                to_y = to // 9
+                forced = (
+                    piece_type in (PAWN, LANCE) and to_y == 8
+                ) or (
+                    piece_type == KNIGHT and to_y >= 7
+                )
+            if in_zone:
+                if forced:
+                    moves.append(to | (frm << 7) | (1 << 14))
+                else:
+                    moves.append(to | (frm << 7))
+                    moves.append(to | (frm << 7) | (1 << 14))
+                return
+        moves.append(to | (frm << 7))
 
     def pseudo_legal_moves(self, color):
         """玉の安全を除く制約を満たす手（疑似合法手）を生成する。
