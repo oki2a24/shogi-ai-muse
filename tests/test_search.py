@@ -17,6 +17,13 @@ class TestSearcher(unittest.TestCase):
         self.assertEqual(move_to_usi(move), "G*5b")
         self.assertGreater(score, MATE_SCORE - 100)
 
+    def test_finds_mate_in_three(self):
+        # why: 3手詰めを読めることが、終盤の勝ち切りと深い読みの最低ラインになるため
+        board = Board.from_sfen("4k4/1S4S2/6G2/9/9/9/9/9/4K4 b GS 1")
+        searcher = Searcher()
+        _move, score = searcher.search_bestmove(board, max_depth=3)
+        self.assertEqual(score, MATE_SCORE - 3)
+
     def test_captures_hanging_rook(self):
         # why: ただ取りできる大駒を取るのは評価と探索が正しく連動している証拠になるため
         # 成って取る手も同じ「飛車取り」の振る舞いであり、成りの有無は問わない

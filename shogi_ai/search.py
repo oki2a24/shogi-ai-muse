@@ -1,6 +1,9 @@
 """探索を担当するモジュール。
 
-ネガマックス法にαβ剪定、静止探索、置換表、反復深化を組み合わせる。
+ネガマックス法にαβ剪定、PVS（主要変化探索）、静止探索、置換表、
+反復深化を組み合わせる。手の並び替えには置換表の手、取る手の
+MVV-LVA、キラー手、履歴ヒューリスティクスを使う。静止探索では
+デルタプルーニングで見込みのない取る手を省く。
 評価値は手番視点で扱い、詰みのスコアは MATE_SCORE を基準に
 詰ませるまでの手数が短いほど高くなるよう調整する。
 
@@ -27,11 +30,13 @@ class Searcher:
     """探索器。局面を渡して最善手と評価値を得る。"""
 
     def __init__(self):
-        """置換表と統計を初期化する。"""
+        """置換表と統計、手の並び替え用の履歴を初期化する。"""
         self.tt = {}
         self.nodes = 0
         self._deadline = None
         self._node_limit = None
+        self._killers = {}
+        self._history = {}
 
     # ------------------------------------------------------------------
     # 公開API
@@ -43,6 +48,7 @@ class Searcher:
         時間またはノード数の制限に達した場合は、完了した深さの結果を使う。
         """
         self.nodes = 0
+        self._killers = {}
         self._deadline = (
             time.monotonic() + time_limit if time_limit is not None else None
         )
@@ -81,9 +87,16 @@ class Searcher:
         """ルート局面について深さ depth の探索を行い、最善手と評価値を返す。"""
         alpha = -_INF
         best_move, best_score = None, -_INF
-        for move in self._ordered_moves(board, board.legal_moves(), None):
+        first = True
+        for move in self._ordered_moves(board, board.legal_moves(), None, 0):
             board.make_move(move)
-            score = -self._negamax(board, depth - 1, -_INF, -alpha, 1)
+            if first:
+                score = -self._negamax(board, depth - 1, -_INF, -alpha, 1)
+                first = False
+            else:
+                score = -self._negamax(board, depth - 1, -alpha - 1, -alpha, 1)
+                if score > alpha:
+                    score = -self._negamax(board, depth - 1, -_INF, -alpha, 1)
             board.unmake_move()
             if score > best_score:
                 best_move, best_score = move, score
@@ -117,15 +130,30 @@ class Searcher:
             depth += 1
         alpha_orig = alpha
         best_score, best_move = -_INF, None
-        for move in self._ordered_moves(board, moves, tt_move):
+        first = True
+        for move in self._ordered_moves(board, moves, tt_move, ply):
             board.make_move(move)
-            score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1)
+            if first:
+                score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1)
+                first = False
+            else:
+                score = -self._negamax(
+                    board, depth - 1, -alpha - 1, -alpha, ply + 1
+                )
+                if alpha < score < beta:
+                    score = -self._negamax(
+                        board, depth - 1, -beta, -alpha, ply + 1
+                    )
             board.unmake_move()
             if score > best_score:
                 best_score, best_move = score, move
             if score > alpha:
                 alpha = score
             if alpha >= beta:
+                if not self._is_capture(board, move):
+                    self._record_killer(ply, move)
+                    self._history[move] = \
+                        self._history.get(move, 0) + depth * depth
                 break
         if best_score <= alpha_orig:
             flag = "upper"
@@ -146,7 +174,7 @@ class Searcher:
             if not moves:
                 return -MATE_SCORE + ply
             best = -_INF
-            for move in self._ordered_moves(board, moves, None):
+            for move in self._ordered_moves(board, moves, None, ply):
                 board.make_move(move)
                 score = -self._quiescence(board, -beta, -alpha, ply + 1)
                 board.unmake_move()
@@ -167,7 +195,11 @@ class Searcher:
             m for m in board.pseudo_legal_moves(color)
             if not move_is_drop(m) and board.squares[move_to_sq(m)] != 0
         ]
-        for move in self._ordered_moves(board, captures, None):
+        for move in self._ordered_moves(board, captures, None, ply):
+            if not move_is_promotion(move):
+                victim = board.squares[move_to_sq(move)]
+                if stand_pat + PIECE_VALUES[abs(victim)] + 200 <= alpha:
+                    continue
             board.make_move(move)
             if board.is_attacked(board.king_square(color), -color):
                 board.unmake_move()
@@ -182,21 +214,38 @@ class Searcher:
                 break
         return best
 
-    def _ordered_moves(self, board, moves, tt_move):
-        """置換表の手、駒を取る手を優先するよう手を並び替える。"""
+    def _is_capture(self, board, move):
+        """盤上の駒を取る手かどうかを返す。"""
+        return not move_is_drop(move) and board.squares[move_to_sq(move)] != 0
+
+    def _record_killer(self, ply, move):
+        """βカットを起こした静かな手を、その深さのキラー手として記録する。"""
+        killers = self._killers.setdefault(ply, [])
+        if move in killers:
+            killers.remove(move)
+        killers.insert(0, move)
+        del killers[2:]
+
+    def _ordered_moves(self, board, moves, tt_move, ply):
+        """置換表の手、取る手、キラー手、履歴の順に手を優先付けする。"""
+        killers = self._killers.get(ply, [])
+
         def key(move):
             score = 0
             if tt_move is not None and move == tt_move:
-                score += 10_000_000
+                score += 100_000_000
             if not move_is_drop(move):
                 victim = board.squares[move_to_sq(move)]
                 if victim != 0:
                     attacker = board.squares[move_from_sq(move)]
-                    score += 1_000_000 \
+                    score += 10_000_000 \
                         + PIECE_VALUES[abs(victim)] * 16 \
                         - PIECE_VALUES[abs(attacker)]
+            if move in killers:
+                score += 1_000_000 - killers.index(move) * 1000
             if move_is_promotion(move):
                 score += 100_000
+            score += self._history.get(move, 0)
             return score
 
         return sorted(moves, key=key, reverse=True)
