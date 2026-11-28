@@ -29,8 +29,13 @@ class _Timeout(Exception):
 class Searcher:
     """探索器。局面を渡して最善手と評価値を得る。"""
 
-    def __init__(self):
-        """置換表と統計、手の並び替え用の履歴を初期化する。"""
+    def __init__(self, evaluator=None):
+        """置換表と統計、手の並び替え用の履歴を初期化する。
+
+        evaluator は局面を受けて先手視点の評価値を返す関数で、
+        省略時は手作りの静的評価関数を使う。
+        """
+        self._evaluator = evaluator if evaluator is not None else evaluate
         self.tt = {}
         self.nodes = 0
         self._deadline = None
@@ -198,7 +203,7 @@ class Searcher:
                 if alpha >= beta:
                     break
             return best
-        stand_pat = color * evaluate(board)
+        stand_pat = color * self._evaluator(board)
         if stand_pat >= beta:
             return beta
         if stand_pat > alpha:

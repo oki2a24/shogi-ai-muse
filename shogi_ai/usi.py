@@ -11,6 +11,7 @@ import sys
 
 from .board import STARTPOS_SFEN, Board, move_to_usi
 from .book import lookup as book_lookup
+from .nnue import evaluate as nnue_evaluate, weights_available
 from .search import Searcher
 
 _DEFAULT_DEPTH = 30
@@ -20,9 +21,13 @@ class Engine:
     """USIエンジンの状態とコマンド処理を持つクラス。"""
 
     def __init__(self):
-        """初期局面と探索器を用意する。"""
+        """初期局面と探索器を用意する。
+
+        学習済みの重みがあればNNUE評価を、なければ手作り評価を使う。
+        """
         self.board = Board.from_sfen(STARTPOS_SFEN)
-        self.searcher = Searcher()
+        self._evaluator = nnue_evaluate if weights_available() else None
+        self.searcher = Searcher(evaluator=self._evaluator)
 
     def receive(self, line):
         """USIコマンド1行を処理し、出力行のリストを返す。"""
@@ -35,7 +40,7 @@ class Engine:
         if command == "isready":
             return ["readyok"]
         if command == "usinewgame":
-            self.searcher = Searcher()
+            self.searcher = Searcher(evaluator=self._evaluator)
             self.board = Board.from_sfen(STARTPOS_SFEN)
             return []
         if command == "position":

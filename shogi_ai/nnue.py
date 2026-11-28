@@ -244,6 +244,11 @@ class Network:
         return network
 
 
+def weights_available():
+    """学習済みの重みファイルが存在するかを返す。"""
+    return os.path.exists(_WEIGHTS_PATH)
+
+
 _default_network = None
 _eval_cache = {}
 
