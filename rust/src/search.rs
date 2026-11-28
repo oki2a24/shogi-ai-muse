@@ -239,12 +239,50 @@ impl Searcher {
         let mut best_score = -INF;
         let mut best_move = None;
         let mut first = true;
+        let mut move_count = 0;
         for m in self.ordered_moves(board, moves, tt_move, ply) {
+            move_count += 1;
+            // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
+            // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
+            // 取る手・成る手・打つ手・王手回避局面は削減しない。
+            let reduce = !first
+                && depth >= 3
+                && move_count > 3
+                && !in_check_now
+                && !is_capture(board, m)
+                && !move_is_promotion(m)
+                && !move_is_drop(m);
             board.make_move(m);
             let result = if first {
                 first = false;
                 self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
                     .map(|s| -s)
+            } else if reduce {
+                match self.negamax(board, depth - 2, -alpha - 1, -alpha, ply + 1, true) {
+                    Ok(s) if -s > alpha => {
+                        match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true)
+                        {
+                            Ok(s2) => {
+                                let s2 = -s2;
+                                if alpha < s2 && s2 < beta {
+                                    self.negamax(
+                                        board,
+                                        depth - 1,
+                                        -beta,
+                                        -alpha,
+                                        ply + 1,
+                                        true,
+                                    )
+                                    .map(|s3| -s3)
+                                } else {
+                                    Ok(s2)
+                                }
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    other => other.map(|s| -s),
+                }
             } else {
                 match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true) {
                     Ok(s) => {
