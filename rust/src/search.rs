@@ -331,14 +331,15 @@ impl Searcher {
         if slot.hash == board.hash {
             let e = *slot;
             if e.depth >= depth {
+                let tt_value = tt_probe_value(e.value, ply);
                 if e.flag == 0 {
-                    return Ok(e.value);
+                    return Ok(tt_value);
                 }
-                if e.flag == 1 && e.value >= beta {
-                    return Ok(e.value);
+                if e.flag == 1 && tt_value >= beta {
+                    return Ok(tt_value);
                 }
-                if e.flag == 2 && e.value <= alpha {
-                    return Ok(e.value);
+                if e.flag == 2 && tt_value <= alpha {
+                    return Ok(tt_value);
                 }
             }
             tt_move = Some(e.best_move);
@@ -468,7 +469,7 @@ impl Searcher {
                 hash: board.hash,
                 depth,
                 flag,
-                value: best_score,
+                value: tt_store_value(best_score, ply),
                 best_move: best_move.unwrap_or(0),
             };
         }
@@ -615,6 +616,32 @@ impl Searcher {
 }
 
 /// 盤上の駒を取る手かどうかを返す。
+/// 置換表へ保存する値に変換する。
+///
+/// 詰みの値は「あと何手で詰むか」を含むため、保存・参照の深さが
+/// 違うと距離がずれる。保存時に現在の深さを加えて局面固有の値に
+/// 正規化し、参照時に戻す。
+fn tt_store_value(value: i32, ply: i32) -> i32 {
+    if value > MATE_SCORE - 1000 {
+        value + ply
+    } else if value < -MATE_SCORE + 1000 {
+        value - ply
+    } else {
+        value
+    }
+}
+
+/// 置換表から取り出した値を、現在の深さの値に戻す。
+fn tt_probe_value(value: i32, ply: i32) -> i32 {
+    if value > MATE_SCORE - 1000 {
+        value - ply
+    } else if value < -MATE_SCORE + 1000 {
+        value + ply
+    } else {
+        value
+    }
+}
+
 fn is_capture(board: &Board, m: u16) -> bool {
     !move_is_drop(m) && board.squares[move_to_sq(m)] != 0
 }
