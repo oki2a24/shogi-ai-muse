@@ -3,7 +3,8 @@
 各レコードの目標は、探索評価値が示す勝率と実際の勝敗を半々に
 混ぜたものを、評価値の物差し（尺度400のロジット）へ戻して作る。
 データを学習用と検証用に分け、エポックごとに両方の誤差を表示
-しながら学習し、最後に重みをJSONで保存する。
+しながら学習する。保存するのは最終エポックの重みではなく、
+検証誤差が最小だったエポックの重み（過学習の回避）。
 
 使い方:
     python3 tools/train.py --data tools/data/positions.jsonl \
@@ -11,6 +12,7 @@
 """
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -57,8 +59,8 @@ def main():
     """引数を読み、学習して重みを保存する。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True)
-    parser.add_argument("--epochs", type=int, default=12)
-    parser.add_argument("--lr", type=float, default=1.0)
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--lr", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
@@ -73,13 +75,24 @@ def main():
     network = Network(seed=args.seed)
     print(f"initial loss: train={network.mean_loss(train):.4f} "
           f"holdout={network.mean_loss(holdout):.4f}", flush=True)
+    best_holdout = float("inf")
+    best_state = None
+    best_epoch = 0
     for epoch in range(args.epochs):
         lr = args.lr * (0.85 ** epoch)
         rng.shuffle(train)
         network.train_epoch(train, lr=lr)
+        holdout_loss = network.mean_loss(holdout)
         print(f"epoch {epoch + 1}/{args.epochs} (lr={lr:.3f}): "
               f"train={network.mean_loss(train):.4f} "
-              f"holdout={network.mean_loss(holdout):.4f}", flush=True)
+              f"holdout={holdout_loss:.4f}", flush=True)
+        if holdout_loss < best_holdout:
+            best_holdout = holdout_loss
+            best_state = copy.deepcopy(network.__dict__)
+            best_epoch = epoch + 1
+    if best_state is not None:
+        network.__dict__.update(best_state)
+    print(f"best holdout {best_holdout:.4f} at epoch {best_epoch}")
     network.save(args.out)
     print(f"saved weights -> {args.out}")
 

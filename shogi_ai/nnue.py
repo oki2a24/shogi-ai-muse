@@ -46,6 +46,7 @@ INPUT_DIM = INPUT_HALF * 2
 L1 = 64
 HIDDEN = 32
 SCORE_SCALE = 400.0
+_GRAD_CLIP = 0.05
 
 _WEIGHTS_PATH = os.path.join(os.path.dirname(__file__), "weights.json")
 
@@ -173,9 +174,14 @@ class Network:
             self._train_sample(features, target, lr)
 
     def _train_sample(self, features, target, lr):
-        """1サンプルについて誤差逆伝播で重みを更新する。"""
+        """1サンプルについて誤差逆伝播で重みを更新する。
+
+        出力勾配は ±_GRAD_CLIP に切り取り、大きな誤差のサンプルが
+        一度に重みを壊して活性化を死なせることを防ぐ。
+        """
         out, (acc, h1_pre, h1, h2_pre, h2) = self._forward_cache(features)
         g = 2.0 * (out - target) / (SCORE_SCALE ** 2)
+        g = max(-_GRAD_CLIP, min(_GRAD_CLIP, g))
         d2 = [g * self.w4[j] if h2_pre[j] > 0.0 else 0.0
               for j in range(HIDDEN)]
         d1 = [
