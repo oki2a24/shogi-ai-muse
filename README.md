@@ -20,6 +20,8 @@ python3 -m shogi_ai.usi
 対局できる。対応コマンドは usi / isready / usinewgame / position / go /
 quit で、go では depth・nodes・movetime・秒読み・持ち時間に対応する。
 探索は同期実行のため、探索中の stop には対応しない。
+序盤は小さな定跡データ（矢倉と横歩取りの出だし）を参照し、
+定跡にない局面から探索に切り替える。
 
 ## テストの実行
 

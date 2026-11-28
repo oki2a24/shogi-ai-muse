@@ -10,6 +10,7 @@
 import sys
 
 from .board import STARTPOS_SFEN, Board, move_to_usi
+from .book import lookup as book_lookup
 from .search import Searcher
 
 _DEFAULT_DEPTH = 30
@@ -63,7 +64,13 @@ class Engine:
                 self.board.make_move(self.board.parse_usi_move(usi_move))
 
     def _go(self, tokens):
-        """go コマンドを解釈して探索し、bestmove 行を返す。"""
+        """go コマンドを解釈して探索し、bestmove 行を返す。
+
+        定跡に載っている局面では、探索せずに定跡手を返す。
+        """
+        book_move = book_lookup(self.board)
+        if book_move is not None:
+            return "bestmove " + book_move
         max_depth, time_limit, node_limit = self._parse_go(tokens)
         move, _score = self.searcher.search_bestmove(
             self.board,
