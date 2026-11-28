@@ -142,7 +142,7 @@ fn promote_to(piece_type: i8) -> i8 {
 }
 
 /// 成り駒から元の駒種を返す（成り駒でなければ 0）。
-fn demote_to(piece_type: i8) -> i8 {
+pub fn demote_to(piece_type: i8) -> i8 {
     match piece_type {
         PPAWN => PAWN,
         PLANCE => LANCE,
