@@ -36,12 +36,19 @@ class Engine:
         self.proc.stdin.flush()
 
     def bestmove(self, moves_usi, movetime):
-        """現在の棋譜に対する最善手をエンジンに聞く。"""
+        """現在の棋譜に対する最善手をエンジンに聞く。
+
+        movetime が "n<数値>" の形式なら固定ノード数で指させる
+        （マシンの負荷に左右されない比較用）。
+        """
         position = "position startpos"
         if moves_usi:
             position += " moves " + " ".join(moves_usi)
         self.send(position)
-        self.send(f"go movetime {movetime}")
+        if isinstance(movetime, str) and movetime.startswith("n"):
+            self.send(f"go nodes {movetime[1:]}")
+        else:
+            self.send(f"go movetime {movetime}")
         while True:
             line = self.proc.stdout.readline().strip()
             if line.startswith("bestmove"):
@@ -86,7 +93,9 @@ def main():
     """マッチを行い、結果を表示する。"""
     cmd_a, cmd_b = sys.argv[1], sys.argv[2]
     games = int(sys.argv[3]) if len(sys.argv) > 3 else 10
-    movetime = int(sys.argv[4]) if len(sys.argv) > 4 else 300
+    movetime = sys.argv[4] if len(sys.argv) > 4 else 300
+    if isinstance(movetime, str) and not movetime.startswith("n"):
+        movetime = int(movetime)
     name_a = sys.argv[5] if len(sys.argv) > 5 else "A"
     name_b = sys.argv[6] if len(sys.argv) > 6 else "B"
     engine_a = Engine(cmd_a)

@@ -39,6 +39,7 @@ fn hand_value(piece_type: i8) -> i32 {
 }
 
 const DEFENDER_BONUS: i32 = 22;
+const DEFENDER_BONUS_FAR: i32 = 8;
 const ACTIVITY_PER_SQUARE: i32 = 4;
 const PROXIMITY_PER_STEP: i32 = 3;
 const BIG_PROXIMITY_PER_STEP: i32 = 2;
@@ -52,14 +53,17 @@ fn is_defender(piece_type: i8) -> bool {
 }
 
 /// 玉の周囲にいる味方の金・銀系の駒の数に応じた安全度を返す。
+///
+/// 隣接する守り駒を強く、2マス先の守り駒を弱く数える。
 fn king_safety(board: &Board, color: i8) -> i32 {
     let king_sq = board.king_square(color);
     let kx = (king_sq % 9) as i32;
     let ky = (king_sq / 9) as i32;
-    let mut count = 0;
-    for dx in -1..=1 {
-        for dy in -1..=1 {
-            if dx == 0 && dy == 0 {
+    let mut score = 0;
+    for dx in -2i32..=2 {
+        for dy in -2i32..=2 {
+            let dist = dx.abs().max(dy.abs());
+            if dist == 0 || dist > 2 {
                 continue;
             }
             let nx = kx + dx;
@@ -67,12 +71,16 @@ fn king_safety(board: &Board, color: i8) -> i32 {
             if (0..9).contains(&nx) && (0..9).contains(&ny) {
                 let piece = board.squares[(ny * 9 + nx) as usize];
                 if piece != 0 && (piece > 0) == (color > 0) && is_defender(piece.abs()) {
-                    count += 1;
+                    score += if dist == 1 {
+                        DEFENDER_BONUS
+                    } else {
+                        DEFENDER_BONUS_FAR
+                    };
                 }
             }
         }
     }
-    count * DEFENDER_BONUS
+    score
 }
 
 /// (x, y) の駒が directions 方向へ利かせているマスの数を返す。
@@ -97,8 +105,17 @@ fn slider_activity(board: &Board, x: i32, y: i32, dirs: &[(i32, i32)]) -> i32 {
 const BISHOP_DIRS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
 const ROOK_DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
+/// 手数から終盤度（0=序盤〜256=終盤）を返す。
+///
+/// 将棋は取った駒が再利用されるため駒の総量が減らず、チェス式の
+/// 「残り駒量による局面判定」が使えない。代わりに手数で近似する。
+fn endgame_phase(board: &Board) -> i32 {
+    ((board.move_number as i32 - 40).clamp(0, 80) * 256) / 80
+}
+
 /// 局面を先手視点で評価する。正が先手有利、負が後手有利。
 pub fn evaluate(board: &Board) -> i32 {
+    let phase = endgame_phase(board);
     let king_sq = [board.king_square(SENTE), board.king_square(-SENTE)];
     let king_x = [(king_sq[0] % 9) as i32, (king_sq[1] % 9) as i32];
     let king_y = [(king_sq[0] / 9) as i32, (king_sq[1] / 9) as i32];
@@ -124,7 +141,13 @@ pub fn evaluate(board: &Board) -> i32 {
             BISHOP | HORSE => value += center_file * 5 + (4 - (yy - 4).abs()) * 2,
             ROOK => value += center_file * 3,
             DRAGON => value += center_file * 4,
-            KING => value += if yy >= 4 { (yy - 4) * 10 } else { (yy - 4) * 30 },
+            KING => {
+                // 序盤は自陣に留まることを、終盤は中央へ寄ることを
+                // 評価し、手数による終盤度で線形に混ぜる。
+                let opening = if yy >= 4 { (yy - 4) * 10 } else { (yy - 4) * 30 };
+                let endgame = (4 - (xx - 4).abs()) * 6 + (4 - (yy - 4).abs()) * 6;
+                value += (opening * (256 - phase) + endgame * phase) / 256;
+            }
             _ => {}
         }
         let enemy = if color == SENTE { 1 } else { 0 };
@@ -165,11 +188,12 @@ mod tests {
         assert_eq!(evaluate(&Board::from_sfen(STARTPOS_SFEN)), 0);
     }
 
-    // why: Python版で不一致が見つかった持ち駒のある局面を使い、
-    // 持ち駒評価の添字ミスを再発させない。
+    // why: 持ち駒のある局面の回帰値。もとはPython版との一致確認
+    // だったが、評価関数の改良（玉の安全度の拡張）で値が変わった
+    // ため、改良後の値を固定して意図しない評価の変化を検出する。
     #[test]
-    fn eval_with_hands_matches_python() {
+    fn eval_with_hands_regression() {
         let sfen = "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28";
-        assert_eq!(evaluate(&Board::from_sfen(sfen)), 1709);
+        assert_eq!(evaluate(&Board::from_sfen(sfen)), 1701);
     }
 }
