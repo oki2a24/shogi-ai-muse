@@ -18,6 +18,13 @@ HAND_TYPES = (ROOK, BISHOP, GOLD, SILVER, KNIGHT, LANCE, PAWN)
 HAND_INDEX = {t: i for i, t in enumerate(HAND_TYPES)}
 PROMOTABLE = (PAWN, LANCE, KNIGHT, SILVER, BISHOP, ROOK)
 
+# 成りと成り戻しの対応。金と玉を挟むため単純な加算では表せず、明示的に対応付ける。
+PROMOTE_TO = {
+    PAWN: PPAWN, LANCE: PLANCE, KNIGHT: PKNIGHT,
+    SILVER: PSILVER, BISHOP: HORSE, ROOK: DRAGON,
+}
+DEMOTE_TO = {v: k for k, v in PROMOTE_TO.items()}
+
 STARTPOS_SFEN = (
     "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
 )
@@ -157,7 +164,7 @@ class Board:
                     ch = row[i]
                 piece_type = _LETTER_TO_PIECE[ch.upper()]
                 if promoted:
-                    piece_type += 8
+                    piece_type = PROMOTE_TO[piece_type]
                 color = SENTE if ch.isupper() else GOTE
                 board.squares[y * 9 + x] = color * piece_type
                 x += 1
@@ -198,8 +205,8 @@ class Board:
                     row += str(empty)
                     empty = 0
                 piece_type = abs(piece)
-                if piece_type > KING:
-                    letter = "+" + _PIECE_TO_LETTER[piece_type - 8]
+                if piece_type in DEMOTE_TO:
+                    letter = "+" + _PIECE_TO_LETTER[DEMOTE_TO[piece_type]]
                 else:
                     letter = _PIECE_TO_LETTER[piece_type]
                 if piece < 0:
@@ -469,8 +476,7 @@ class Board:
             piece = self.squares[frm]
             captured = self.squares[to]
             if captured != EMPTY:
-                captured_type = abs(captured)
-                base_type = captured_type - 8 if captured_type > KING else captured_type
+                base_type = DEMOTE_TO.get(abs(captured), abs(captured))
                 idx = HAND_INDEX[base_type]
                 ci = _color_index(color)
                 old = self.hands[color][idx]
@@ -479,7 +485,9 @@ class Board:
                 self.hash ^= _PIECE_ZOBRIST[captured + 14][to]
             self.squares[frm] = EMPTY
             self.hash ^= _PIECE_ZOBRIST[piece + 14][frm]
-            new_piece = piece + color * 8 if move_is_promotion(move) else piece
+            new_piece = (
+                color * PROMOTE_TO[abs(piece)] if move_is_promotion(move) else piece
+            )
             self.squares[to] = new_piece
             self.hash ^= _PIECE_ZOBRIST[new_piece + 14][to]
         self.hash ^= _SIDE_ZOBRIST
@@ -511,14 +519,16 @@ class Board:
             self.hands[color][idx] = old + 1
         else:
             new_piece = self.squares[to]
-            piece = new_piece - color * 8 if move_is_promotion(move) else new_piece
+            piece = (
+                color * DEMOTE_TO[abs(new_piece)]
+                if move_is_promotion(move) else new_piece
+            )
             self.hash ^= _PIECE_ZOBRIST[new_piece + 14][to]
             self.squares[to] = EMPTY
             self.squares[frm] = piece
             self.hash ^= _PIECE_ZOBRIST[piece + 14][frm]
             if captured != EMPTY:
-                captured_type = abs(captured)
-                base_type = captured_type - 8 if captured_type > KING else captured_type
+                base_type = DEMOTE_TO.get(abs(captured), abs(captured))
                 idx = HAND_INDEX[base_type]
                 ci = _color_index(color)
                 old = self.hands[color][idx]
