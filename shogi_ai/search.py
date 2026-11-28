@@ -46,6 +46,7 @@ class Searcher:
 
         合法手がない場合は (None, -MATE_SCORE) を返す。
         時間またはノード数の制限に達した場合は、完了した深さの結果を使う。
+        制限で打ち切られた場合も、引数の盤面は元の状態のまま返る。
         """
         self.nodes = 0
         self._killers = {}
@@ -90,14 +91,20 @@ class Searcher:
         first = True
         for move in self._ordered_moves(board, board.legal_moves(), None, 0):
             board.make_move(move)
-            if first:
-                score = -self._negamax(board, depth - 1, -_INF, -alpha, 1)
-                first = False
-            else:
-                score = -self._negamax(board, depth - 1, -alpha - 1, -alpha, 1)
-                if score > alpha:
+            try:
+                if first:
                     score = -self._negamax(board, depth - 1, -_INF, -alpha, 1)
-            board.unmake_move()
+                    first = False
+                else:
+                    score = -self._negamax(
+                        board, depth - 1, -alpha - 1, -alpha, 1
+                    )
+                    if score > alpha:
+                        score = -self._negamax(
+                            board, depth - 1, -_INF, -alpha, 1
+                        )
+            finally:
+                board.unmake_move()
             if score > best_score:
                 best_move, best_score = move, score
             if score > alpha:
@@ -133,18 +140,22 @@ class Searcher:
         first = True
         for move in self._ordered_moves(board, moves, tt_move, ply):
             board.make_move(move)
-            if first:
-                score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1)
-                first = False
-            else:
-                score = -self._negamax(
-                    board, depth - 1, -alpha - 1, -alpha, ply + 1
-                )
-                if alpha < score < beta:
+            try:
+                if first:
                     score = -self._negamax(
                         board, depth - 1, -beta, -alpha, ply + 1
                     )
-            board.unmake_move()
+                    first = False
+                else:
+                    score = -self._negamax(
+                        board, depth - 1, -alpha - 1, -alpha, ply + 1
+                    )
+                    if alpha < score < beta:
+                        score = -self._negamax(
+                            board, depth - 1, -beta, -alpha, ply + 1
+                        )
+            finally:
+                board.unmake_move()
             if score > best_score:
                 best_score, best_move = score, move
             if score > alpha:
@@ -176,8 +187,10 @@ class Searcher:
             best = -_INF
             for move in self._ordered_moves(board, moves, None, ply):
                 board.make_move(move)
-                score = -self._quiescence(board, -beta, -alpha, ply + 1)
-                board.unmake_move()
+                try:
+                    score = -self._quiescence(board, -beta, -alpha, ply + 1)
+                finally:
+                    board.unmake_move()
                 if score > best:
                     best = score
                 if score > alpha:
@@ -201,11 +214,12 @@ class Searcher:
                 if stand_pat + PIECE_VALUES[abs(victim)] + 200 <= alpha:
                     continue
             board.make_move(move)
-            if board.is_attacked(board.king_square(color), -color):
+            try:
+                if board.is_attacked(board.king_square(color), -color):
+                    continue
+                score = -self._quiescence(board, -beta, -alpha, ply + 1)
+            finally:
                 board.unmake_move()
-                continue
-            score = -self._quiescence(board, -beta, -alpha, ply + 1)
-            board.unmake_move()
             if score > best:
                 best = score
             if score > alpha:

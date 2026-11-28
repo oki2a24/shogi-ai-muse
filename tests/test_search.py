@@ -42,6 +42,16 @@ class TestSearcher(unittest.TestCase):
         legal = {move_to_usi(m) for m in board.legal_moves()}
         self.assertIn(move_to_usi(move), legal)
 
+    def test_node_limited_search_leaves_board_unchanged(self):
+        # why: 制限で打ち切られた探索が盤面を壊すと、呼び出し側の対局進行が崩壊するため
+        board = Board.from_sfen(
+            "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
+        )
+        before = board.to_sfen()
+        searcher = Searcher()
+        searcher.search_bestmove(board, max_depth=30, node_limit=10)
+        self.assertEqual(board.to_sfen(), before)
+
     def test_mated_root_returns_no_move(self):
         # why: 詰まされた局面では指し手がないことを正しく返し、呼び出し側が終局を判断できる必要があるため
         board = Board.from_sfen("4k4/9/9/9/9/8B/9/9/4K4 b G 1")
