@@ -1,18 +1,37 @@
 //! USIプロトコルの入出力（Rust版）。Python版 usi.py と同じコマンドに
 //! 同じ規則で応答する。検証用に perft / eval コマンドも受け付ける。
 
-mod board;
-mod book;
-mod evaluate;
-mod search;
-
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
-use board::{move_to_usi, Board, STARTPOS_SFEN};
-use search::Searcher;
+use shogi_ai_rs::board::{self, move_to_usi, Board, STARTPOS_SFEN};
+use shogi_ai_rs::nnue::Network;
+use shogi_ai_rs::search::{Evaluator, Searcher};
+use shogi_ai_rs::{book, evaluate};
 
 const DEFAULT_DEPTH: i32 = 30;
+
+/// NNUEの重みファイルの場所を探し、最初に見つかったパスを返す。
+fn find_nnue_weights() -> Option<String> {
+    if let Ok(path) = std::env::var("SHOGI_NNUE_WEIGHTS") {
+        if std::path::Path::new(&path).exists() {
+            return Some(path);
+        }
+    }
+    let local = "nnue_weights.json";
+    if std::path::Path::new(local).exists() {
+        return Some(local.to_string());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("nnue_weights.json");
+            if beside.exists() {
+                return Some(beside.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
 
 /// USIエンジンの状態とコマンド処理を持つ構造体。
 struct Engine {
@@ -22,10 +41,21 @@ struct Engine {
 
 impl Engine {
     /// 初期局面と探索器を用意する。
+    ///
+    /// NNUEの重みファイルが見つかれば学習型評価を使い、
+    /// なければ手作り評価を使う。探索順は環境変数
+    /// SHOGI_NNUE_WEIGHTS、カレントディレクトリ、実行ファイルの
+    /// 隣の nnue_weights.json の順。
     fn new() -> Engine {
+        let mut searcher = Searcher::default();
+        if let Some(path) = find_nnue_weights() {
+            if let Ok(net) = Network::load(&path) {
+                searcher.set_evaluator(Evaluator::Nnue(net));
+            }
+        }
         Engine {
             board: Board::from_sfen(STARTPOS_SFEN),
-            searcher: Searcher::default(),
+            searcher,
         }
     }
 

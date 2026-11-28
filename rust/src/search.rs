@@ -9,6 +9,7 @@ use crate::board::{
     move_from_sq, move_is_drop, move_is_promotion, move_to_sq, Board,
 };
 use crate::evaluate::{evaluate, piece_value};
+use crate::nnue::{extract_features, Network};
 
 /// 詰みのスコア。これより絶対値が大きい評価値は詰み筋を表す。
 pub const MATE_SCORE: i32 = 1_000_000;
@@ -44,6 +45,14 @@ impl TTEntry {
     };
 }
 
+/// 探索に使う評価関数の種別。
+pub enum Evaluator {
+    /// 手作り評価（evaluate.rs）。
+    Handcrafted,
+    /// 学習型評価（NNUE）。
+    Nnue(Network),
+}
+
 /// 探索器。局面を渡して最善手と評価値を得る。
 pub struct Searcher {
     tt: Vec<TTEntry>,
@@ -53,6 +62,7 @@ pub struct Searcher {
     pub nodes: u64,
     deadline: Option<Instant>,
     node_limit: Option<u64>,
+    evaluator: Evaluator,
 }
 
 impl Default for Searcher {
@@ -65,11 +75,25 @@ impl Default for Searcher {
             nodes: 0,
             deadline: None,
             node_limit: None,
+            evaluator: Evaluator::Handcrafted,
         }
     }
 }
 
 impl Searcher {
+    /// 評価関数の種別を差し替える。
+    pub fn set_evaluator(&mut self, evaluator: Evaluator) {
+        self.evaluator = evaluator;
+    }
+
+    /// 局面を先手視点で評価する（設定された評価関数による）。
+    fn eval(&self, board: &Board) -> i32 {
+        match &self.evaluator {
+            Evaluator::Handcrafted => evaluate(board),
+            Evaluator::Nnue(net) => net.forward(&extract_features(board)).round() as i32,
+        }
+    }
+
     /// 反復深化で最善手を探し、(手, 手番視点の評価値) を返す。
     ///
     /// 合法手がない場合は (None, -MATE_SCORE) を返す。
@@ -218,7 +242,7 @@ impl Searcher {
             && ply > 0
             && depth >= 3
             && beta.abs() < MATE_SCORE - 1000
-            && board.turn as i32 * evaluate(board) >= beta
+            && board.turn as i32 * self.eval(board) >= beta
         {
             let reduction = 2 + depth / 4;
             board.make_null_move();
@@ -367,7 +391,7 @@ impl Searcher {
             }
             return Ok(best);
         }
-        let stand_pat = color as i32 * evaluate(board);
+        let stand_pat = color as i32 * self.eval(board);
         if stand_pat >= beta {
             return Ok(beta);
         }

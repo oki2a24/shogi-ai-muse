@@ -1,0 +1,645 @@
+//! NNUE型の学習型評価関数を担当するモジュール（Rust版）。
+//!
+//! 外部クレートを使わず、標準ライブラリだけで特徴量抽出・推論・
+//! 学習（誤差逆伝播）を実装する。設計はPython版 nnue.py と同一で、
+//! 重みファイル（JSON）も互換形式とする。
+//!
+//! - 特徴量: 両玉それぞれの視点から見た「玉との相対位置にある駒」と
+//!   持ち駒を疎な特徴とする。相対位置は段の差（17通り）と、玉の筋を
+//!   軸に左右を折り畳んだ筋の差（9通り）で表す。
+//! - 第1層: 特徴に対応する重み行の合計（アキュムレータ）。視点ごとに
+//!   64次元で、2視点分を連結する。
+//! - 後段: 128→32→32→1 の小さな全結合層（活性化はReLU）。
+//! - 出力: 先手視点の評価値。歩の価値を約100とする物差しに合わせ、
+//!   学習時は目標スコアとの二乗誤差（尺度400で割って正規化）を取る。
+
+use crate::board::{hand_index, Board, HAND_TYPES, KING, SENTE};
+
+/// 第1層（アキュムレータ）の視点ごとの次元数。
+pub const L1: usize = 64;
+/// 後段の隠れ層の次元数。
+pub const HIDDEN: usize = 32;
+/// 評価値の物差し。歩の価値を約100とし、勝率変換の尺度にも使う。
+pub const SCORE_SCALE: f64 = 400.0;
+
+const BOARD_FEATURES: usize = 26 * 17 * 9;
+/// 1視点分の特徴量数（盤上特徴＋持ち駒特徴）。
+pub const INPUT_HALF: usize = BOARD_FEATURES + 32;
+/// 特徴量の総数（2視点分）。
+pub const INPUT_DIM: usize = INPUT_HALF * 2;
+const GRAD_CLIP: f64 = 0.05;
+
+/// 駒の絶対値から特徴量用の種別番号を引く表。玉（8）は特徴にしない。
+const TYPE_INDEX: [i32; 15] = [-1, 0, 1, 2, 3, 4, 5, 6, -1, 7, 8, 9, 10, 11, 12];
+/// 持ち駒特徴の個数上限。HAND_TYPESの順（飛・角・金・銀・桂・香・歩）。
+const HAND_CAPS: [usize; 7] = [2, 2, 2, 2, 2, 2, 4];
+/// 持ち駒特徴の開始位置。HAND_TYPESの順。
+const HAND_OFFSETS: [usize; 7] = [0, 2, 4, 6, 8, 10, 12];
+
+/// 局面から有効な特徴量のインデックス列を返す。
+///
+/// 玉を除く盤上の全駒と持ち駒が、先手玉の視点と後手玉の視点の
+/// 両方について特徴になる。同じ特徴が複数の駒から生じる場合は
+/// その回数だけ列に現れる（アキュムレータでその回数分加算される）。
+pub fn extract_features(board: &Board) -> Vec<u32> {
+    let mut features = Vec::with_capacity(80);
+    for perspective in [SENTE, -SENTE] {
+        let base = if perspective == SENTE { 0 } else { INPUT_HALF };
+        let king_sq = board.king_square(perspective);
+        let (mut kx, mut ky) = ((king_sq % 9) as i32, (king_sq / 9) as i32);
+        if perspective != SENTE {
+            kx = 8 - kx;
+            ky = 8 - ky;
+        }
+        for (sq, &piece) in board.squares.iter().enumerate() {
+            if piece == 0 || piece.abs() == KING {
+                continue;
+            }
+            let (x, y) = ((sq % 9) as i32, (sq / 9) as i32);
+            let (px, py, own) = if perspective == SENTE {
+                (x, y, piece > 0)
+            } else {
+                (8 - x, 8 - y, piece < 0)
+            };
+            let code = TYPE_INDEX[piece.abs() as usize] + if own { 0 } else { 13 };
+            let rel_y = py - ky + 8;
+            let rel_x = (px - kx).abs();
+            features.push(
+                (base + (code as usize * 17 + rel_y as usize) * 9 + rel_x as usize) as u32,
+            );
+        }
+        let hand_base = base + BOARD_FEATURES;
+        for (is_enemy, color) in [(false, perspective), (true, -perspective)] {
+            let hand = &board.hands[if color == SENTE { 0 } else { 1 }];
+            for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+                let count = hand[hand_index(piece_type) as usize] as usize;
+                if count == 0 {
+                    continue;
+                }
+                let bucket = count.min(HAND_CAPS[i]) - 1;
+                let idx = hand_base
+                    + if is_enemy { 16 } else { 0 }
+                    + HAND_OFFSETS[i]
+                    + bucket;
+                features.push(idx as u32);
+            }
+        }
+    }
+    features
+}
+
+/// splitmix64による決定的な乱数生成器（初期化と学習のシャッフル用）。
+pub struct Rng(u64);
+
+impl Rng {
+    /// シードを指定して生成器を作る。
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_add(0x9E3779B97F4A7C15))
+    }
+
+    /// 次の64ビット乱数を返す。
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+
+    /// [-幅, +幅] の一様乱数を返す。
+    pub fn uniform(&mut self, width: f64) -> f64 {
+        let unit = (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        (unit * 2.0 - 1.0) * width
+    }
+
+    /// 0以上n未満の整数を返す。
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+}
+
+/// 推論の中間値。学習時の誤差逆伝播に使う。
+struct Cache {
+    acc: [f64; L1 * 2],
+    h1_pre: [f64; HIDDEN],
+    h1: [f64; HIDDEN],
+    h2_pre: [f64; HIDDEN],
+    h2: [f64; HIDDEN],
+}
+
+/// NNUE型ネットワークの重みと推論・学習を持つ構造体。
+#[derive(Clone)]
+pub struct Network {
+    /// 第1層の重み。特徴量ごとに L1 個の行を持つ。
+    pub w1: Vec<[f64; L1]>,
+    /// 第1層のバイアス（2視点分を連結）。
+    pub b1: [f64; L1 * 2],
+    /// 第2層の重み（128→32）。
+    pub w2: Vec<[f64; L1 * 2]>,
+    /// 第2層のバイアス。
+    pub b2: [f64; HIDDEN],
+    /// 第3層の重み（32→32）。
+    pub w3: Vec<[f64; HIDDEN]>,
+    /// 第3層のバイアス。
+    pub b3: [f64; HIDDEN],
+    /// 出力層の重み（32→1）。
+    pub w4: [f64; HIDDEN],
+    /// 出力層のバイアス。
+    pub b4: f64,
+}
+
+impl Network {
+    /// 固定シードで重みを初期化したネットワークを返す。
+    ///
+    /// 各層の活性化が極端に小さくならないよう、入力数に応じた
+    /// 尺度（一様分布の幅）で初期化する。Python版と幅は同一だが、
+    /// 乱数列そのものは一致しない（学習結果は乱数に依存しない範囲で
+    /// 同等になる想定）。
+    pub fn new(seed: u64) -> Network {
+        let mut rng = Rng::new(seed);
+        let w1 = (0..INPUT_DIM)
+            .map(|_| {
+                let mut row = [0.0; L1];
+                for v in row.iter_mut() {
+                    *v = rng.uniform(0.19);
+                }
+                row
+            })
+            .collect();
+        let w2 = (0..HIDDEN)
+            .map(|_| {
+                let mut row = [0.0; L1 * 2];
+                for v in row.iter_mut() {
+                    *v = rng.uniform(0.22);
+                }
+                row
+            })
+            .collect();
+        let w3 = (0..HIDDEN)
+            .map(|_| {
+                let mut row = [0.0; HIDDEN];
+                for v in row.iter_mut() {
+                    *v = rng.uniform(0.43);
+                }
+                row
+            })
+            .collect();
+        let mut w4 = [0.0; HIDDEN];
+        for v in w4.iter_mut() {
+            *v = rng.uniform(0.31);
+        }
+        Network {
+            w1,
+            b1: [0.0; L1 * 2],
+            w2,
+            b2: [0.0; HIDDEN],
+            w3,
+            b3: [0.0; HIDDEN],
+            w4,
+            b4: 0.0,
+        }
+    }
+
+    /// 特徴量列から先手視点の評価値（実数）を返す。
+    pub fn forward(&self, features: &[u32]) -> f64 {
+        self.forward_cache(features).0
+    }
+
+    /// 推論し、学習に必要な中間値も返す。
+    fn forward_cache(&self, features: &[u32]) -> (f64, Cache) {
+        let mut acc = self.b1;
+        for &f in features {
+            let row = &self.w1[f as usize];
+            let half = if (f as usize) < INPUT_HALF { 0 } else { L1 };
+            for j in 0..L1 {
+                acc[half + j] += row[j];
+            }
+        }
+        let mut h1_pre = [0.0; HIDDEN];
+        let mut h1 = [0.0; HIDDEN];
+        for i in 0..HIDDEN {
+            let mut sum = self.b2[i];
+            for k in 0..L1 * 2 {
+                sum += self.w2[i][k] * acc[k];
+            }
+            h1_pre[i] = sum;
+            h1[i] = sum.max(0.0);
+        }
+        let mut h2_pre = [0.0; HIDDEN];
+        let mut h2 = [0.0; HIDDEN];
+        for i in 0..HIDDEN {
+            let mut sum = self.b3[i];
+            for k in 0..HIDDEN {
+                sum += self.w3[i][k] * h1[k];
+            }
+            h2_pre[i] = sum;
+            h2[i] = sum.max(0.0);
+        }
+        let mut out = self.b4;
+        for k in 0..HIDDEN {
+            out += self.w4[k] * h2[k];
+        }
+        (out, Cache { acc, h1_pre, h1, h2_pre, h2 })
+    }
+
+    /// サンプル集合に対する平均二乗誤差（尺度400で正規化）を返す。
+    ///
+    /// サンプルは (特徴量列, 目標スコア) の組で、目標スコアは
+    /// 出力と同じ評価値の物差しで与える。
+    pub fn mean_loss(&self, samples: &[(Vec<u32>, f64)]) -> f64 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let total: f64 = samples
+            .iter()
+            .map(|(features, target)| {
+                let diff = (self.forward(features) - target) / SCORE_SCALE;
+                diff * diff
+            })
+            .sum();
+        total / samples.len() as f64
+    }
+
+    /// サンプル集合を1周し、確率的勾配降下で重みを更新する。
+    pub fn train_epoch(&mut self, samples: &[(Vec<u32>, f64)], lr: f64) {
+        for (features, target) in samples {
+            self.train_sample(features, *target, lr);
+        }
+    }
+
+    /// 1サンプルについて誤差逆伝播で重みを更新する。
+    ///
+    /// 出力勾配は ±GRAD_CLIP に切り取り、大きな誤差のサンプルが
+    /// 一度に重みを壊して活性化を死なせることを防ぐ。
+    fn train_sample(&mut self, features: &[u32], target: f64, lr: f64) {
+        let (out, cache) = self.forward_cache(features);
+        let g = (2.0 * (out - target) / (SCORE_SCALE * SCORE_SCALE))
+            .clamp(-GRAD_CLIP, GRAD_CLIP);
+        let mut d2 = [0.0; HIDDEN];
+        for j in 0..HIDDEN {
+            if cache.h2_pre[j] > 0.0 {
+                d2[j] = g * self.w4[j];
+            }
+        }
+        let mut d1 = [0.0; HIDDEN];
+        for i in 0..HIDDEN {
+            if cache.h1_pre[i] > 0.0 {
+                d1[i] = (0..HIDDEN).map(|j| d2[j] * self.w3[j][i]).sum();
+            }
+        }
+        let mut dx = [0.0; L1 * 2];
+        for k in 0..L1 * 2 {
+            dx[k] = (0..HIDDEN).map(|i| d1[i] * self.w2[i][k]).sum();
+        }
+        for j in 0..HIDDEN {
+            self.w4[j] -= lr * g * cache.h2[j];
+        }
+        self.b4 -= lr * g;
+        for j in 0..HIDDEN {
+            for i in 0..HIDDEN {
+                self.w3[j][i] -= lr * d2[j] * cache.h1[i];
+            }
+            self.b3[j] -= lr * d2[j];
+        }
+        for i in 0..HIDDEN {
+            for k in 0..L1 * 2 {
+                self.w2[i][k] -= lr * d1[i] * cache.acc[k];
+            }
+            self.b2[i] -= lr * d1[i];
+        }
+        for k in 0..L1 * 2 {
+            self.b1[k] -= lr * dx[k];
+        }
+        for &f in features {
+            let half = if (f as usize) < INPUT_HALF { 0 } else { L1 };
+            let row = &mut self.w1[f as usize];
+            for j in 0..L1 {
+                row[j] -= lr * dx[half + j];
+            }
+        }
+    }
+
+    /// 重みをJSONで保存する（Python版と互換の形式）。
+    pub fn save(&self, path: &str) -> std::io::Result<()> {
+        fn matrix<T: AsRef<[f64]>>(rows: &[T]) -> String {
+            let mut s = String::from("[");
+            for (i, row) in rows.iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                s.push('[');
+                for (j, v) in row.as_ref().iter().enumerate() {
+                    if j > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&format!("{v:.6}"));
+                }
+                s.push(']');
+            }
+            s.push(']');
+            s
+        }
+        fn vector(values: &[f64]) -> String {
+            let mut s = String::from("[");
+            for (j, v) in values.iter().enumerate() {
+                if j > 0 {
+                    s.push(',');
+                }
+                s.push_str(&format!("{v:.6}"));
+            }
+            s.push(']');
+            s
+        }
+        let text = format!(
+            "{{\"w1\":{},\"b1\":{},\"w2\":{},\"b2\":{},\"w3\":{},\"b3\":{},\"w4\":{},\"b4\":{:.6}}}",
+            matrix(&self.w1),
+            vector(&self.b1),
+            matrix(&self.w2),
+            vector(&self.b2),
+            matrix(&self.w3),
+            vector(&self.b3),
+            vector(&self.w4),
+            self.b4,
+        );
+        std::fs::write(path, text)
+    }
+
+    /// 保存した重みを読み込んだネットワークを返す。
+    pub fn load(path: &str) -> Result<Network, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let json = Json::parse(&text)?;
+        let get = |key: &str| -> Result<&Json, String> {
+            json.get(key).ok_or_else(|| format!("キーがありません: {key}"))
+        };
+        let matrix = |key: &str| -> Result<Vec<Vec<f64>>, String> {
+            get(key)?.as_matrix()
+        };
+        let vector = |key: &str| -> Result<Vec<f64>, String> {
+            get(key)?.as_vector()
+        };
+        let w1_raw = matrix("w1")?;
+        if w1_raw.len() != INPUT_DIM || w1_raw.iter().any(|r| r.len() != L1) {
+            return Err("w1の形状が想定と違います".to_string());
+        }
+        let w1: Vec<[f64; L1]> = w1_raw
+            .into_iter()
+            .map(|r| {
+                let mut row = [0.0; L1];
+                row.copy_from_slice(&r);
+                row
+            })
+            .collect();
+        let b1_vec = vector("b1")?;
+        let w2_raw = matrix("w2")?;
+        let w3_raw = matrix("w3")?;
+        if b1_vec.len() != L1 * 2
+            || w2_raw.len() != HIDDEN
+            || w2_raw.iter().any(|r| r.len() != L1 * 2)
+            || w3_raw.len() != HIDDEN
+            || w3_raw.iter().any(|r| r.len() != HIDDEN)
+        {
+            return Err("重みの形状が想定と違います".to_string());
+        }
+        let w2: Vec<[f64; L1 * 2]> = w2_raw
+            .into_iter()
+            .map(|r| {
+                let mut row = [0.0; L1 * 2];
+                row.copy_from_slice(&r);
+                row
+            })
+            .collect();
+        let w3: Vec<[f64; HIDDEN]> = w3_raw
+            .into_iter()
+            .map(|r| {
+                let mut row = [0.0; HIDDEN];
+                row.copy_from_slice(&r);
+                row
+            })
+            .collect();
+        let b2_vec = vector("b2")?;
+        let b3_vec = vector("b3")?;
+        let w4_vec = vector("w4")?;
+        if b2_vec.len() != HIDDEN || b3_vec.len() != HIDDEN || w4_vec.len() != HIDDEN {
+            return Err("重みの形状が想定と違います".to_string());
+        }
+        let mut b1 = [0.0; L1 * 2];
+        b1.copy_from_slice(&b1_vec);
+        let mut b2 = [0.0; HIDDEN];
+        b2.copy_from_slice(&b2_vec);
+        let mut b3 = [0.0; HIDDEN];
+        b3.copy_from_slice(&b3_vec);
+        let mut w4 = [0.0; HIDDEN];
+        w4.copy_from_slice(&w4_vec);
+        let b4 = get("b4")?.as_number()?;
+        Ok(Network { w1, b1, w2, b2, w3, b3, w4, b4 })
+    }
+}
+
+/// 重みJSONを読むための最小限のJSON値。
+///
+/// 標準ライブラリにJSONがないため、重みファイルに必要な範囲
+/// （オブジェクト・配列・数値・文字列キー）だけを扱う。
+enum Json {
+    /// 数値。
+    Num(f64),
+    /// 配列。
+    Arr(Vec<Json>),
+    /// 文字列キーのオブジェクト。
+    Obj(Vec<(String, Json)>),
+    /// 文字列（キー以外では使わない）。
+    Str(String),
+}
+
+impl Json {
+    /// JSON文字列を解析する。
+    fn parse(text: &str) -> Result<Json, String> {
+        let bytes = text.as_bytes();
+        let mut pos = 0usize;
+        let value = Self::parse_value(bytes, &mut pos)?;
+        Ok(value)
+    }
+
+    /// 空白を読み飛ばす。
+    fn skip_ws(bytes: &[u8], pos: &mut usize) {
+        while *pos < bytes.len() && (bytes[*pos] as char).is_whitespace() {
+            *pos += 1;
+        }
+    }
+
+    /// 値を1つ解析する。
+    fn parse_value(bytes: &[u8], pos: &mut usize) -> Result<Json, String> {
+        Self::skip_ws(bytes, pos);
+        if *pos >= bytes.len() {
+            return Err("JSONが途中で終わっています".to_string());
+        }
+        match bytes[*pos] {
+            b'{' => {
+                *pos += 1;
+                let mut entries = Vec::new();
+                loop {
+                    Self::skip_ws(bytes, pos);
+                    if *pos < bytes.len() && bytes[*pos] == b'}' {
+                        *pos += 1;
+                        return Ok(Json::Obj(entries));
+                    }
+                    let key = match Self::parse_value(bytes, pos)? {
+                        Json::Str(s) => s,
+                        _ => return Err("オブジェクトのキーが文字列ではありません".to_string()),
+                    };
+                    Self::skip_ws(bytes, pos);
+                    if *pos >= bytes.len() || bytes[*pos] != b':' {
+                        return Err("オブジェクトに ':' がありません".to_string());
+                    }
+                    *pos += 1;
+                    let value = Self::parse_value(bytes, pos)?;
+                    entries.push((key, value));
+                    Self::skip_ws(bytes, pos);
+                    if *pos < bytes.len() && bytes[*pos] == b',' {
+                        *pos += 1;
+                    }
+                }
+            }
+            b'[' => {
+                *pos += 1;
+                let mut items = Vec::new();
+                loop {
+                    Self::skip_ws(bytes, pos);
+                    if *pos < bytes.len() && bytes[*pos] == b']' {
+                        *pos += 1;
+                        return Ok(Json::Arr(items));
+                    }
+                    items.push(Self::parse_value(bytes, pos)?);
+                    Self::skip_ws(bytes, pos);
+                    if *pos < bytes.len() && bytes[*pos] == b',' {
+                        *pos += 1;
+                    }
+                }
+            }
+            b'"' => {
+                *pos += 1;
+                let start = *pos;
+                while *pos < bytes.len() && bytes[*pos] != b'"' {
+                    *pos += 1;
+                }
+                let s = String::from_utf8_lossy(&bytes[start..*pos]).into_owned();
+                *pos += 1;
+                Ok(Json::Str(s))
+            }
+            _ => {
+                let start = *pos;
+                while *pos < bytes.len()
+                    && matches!(bytes[*pos], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                {
+                    *pos += 1;
+                }
+                let token = String::from_utf8_lossy(&bytes[start..*pos]).into_owned();
+                token
+                    .parse::<f64>()
+                    .map(Json::Num)
+                    .map_err(|_| format!("数値として読めません: {token}"))
+            }
+        }
+    }
+
+    /// オブジェクトからキーの値を引く。
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    /// 数値として取り出す。
+    fn as_number(&self) -> Result<f64, String> {
+        match self {
+            Json::Num(v) => Ok(*v),
+            _ => Err("数値ではありません".to_string()),
+        }
+    }
+
+    /// 数値の配列として取り出す。
+    fn as_vector(&self) -> Result<Vec<f64>, String> {
+        match self {
+            Json::Arr(items) => items.iter().map(|v| v.as_number()).collect(),
+            _ => Err("配列ではありません".to_string()),
+        }
+    }
+
+    /// 数値の行列として取り出す。
+    fn as_matrix(&self) -> Result<Vec<Vec<f64>>, String> {
+        match self {
+            Json::Arr(items) => items.iter().map(|v| v.as_vector()).collect(),
+            _ => Err("配列ではありません".to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::STARTPOS_SFEN;
+
+    #[test]
+    fn startpos_feature_count() {
+        // why: 初期局面は玉を除く駒が38枚あり、持ち駒はないため、
+        // 特徴は38×2視点=76個になるはずである。
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let features = extract_features(&board);
+        assert_eq!(features.len(), 76);
+        assert!(features.iter().all(|&f| (f as usize) < INPUT_DIM));
+    }
+
+    #[test]
+    fn zero_network_outputs_bias() {
+        // why: 全重みが0なら出力はバイアスb4そのものになるはずである。
+        let mut net = Network::new(0);
+        for row in net.w1.iter_mut() {
+            *row = [0.0; L1];
+        }
+        for row in net.w2.iter_mut() {
+            *row = [0.0; L1 * 2];
+        }
+        for row in net.w3.iter_mut() {
+            *row = [0.0; HIDDEN];
+        }
+        net.w4 = [0.0; HIDDEN];
+        net.b4 = 123.0;
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        assert_eq!(net.forward(&extract_features(&board)), 123.0);
+    }
+
+    #[test]
+    fn training_reduces_loss() {
+        // why: 学習が機能していれば、単純な目標（初期局面=0、
+        // 飛車落ち局面=大）への誤差は数エポックで下がるはずである。
+        let sente = Board::from_sfen(STARTPOS_SFEN);
+        let handicap = Board::from_sfen(
+            "lnsgkgsnl/7b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
+        );
+        let samples = vec![
+            (extract_features(&sente), 0.0),
+            (extract_features(&handicap), 900.0),
+        ];
+        let mut net = Network::new(3);
+        let before = net.mean_loss(&samples);
+        for _ in 0..30 {
+            net.train_epoch(&samples, 0.1);
+        }
+        let after = net.mean_loss(&samples);
+        assert!(after < before, "loss {before} -> {after}");
+    }
+
+    #[test]
+    fn save_load_roundtrip() {
+        // why: 重みの保存形式が読み戻しで壊れないことを保証する
+        // （学習と推論を別プロセスで行うため）。
+        let net = Network::new(5);
+        let path = std::env::temp_dir().join("shogi_nnue_test_weights.json");
+        net.save(path.to_str().unwrap()).unwrap();
+        let loaded = Network::load(path.to_str().unwrap()).unwrap();
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let features = extract_features(&board);
+        let diff = (net.forward(&features) - loaded.forward(&features)).abs();
+        assert!(diff < 0.01, "diff {diff}");
+    }
+}
