@@ -565,7 +565,63 @@ impl Board {
         }
         false
     }
+}
 
+/// 配置 squares のもとで、マス sq に利いている color 側の駒を
+/// (マス, 駒種) の一覧で返す。
+///
+/// SEE（静的交換評価）の交換計算では、駒を取り除いた仮想配置でも
+/// 利きを数える必要があるため、盤面は Board ではなくマス配列で
+/// 受け取る。滑り駒の利きは squares 上の駒に遮られるものとして
+/// 判定し、対象マス自体は（取る駒が乗っていても）利きが届く扱いに
+/// する。
+pub fn attackers_to(squares: &[i8; 81], sq: usize, color: i8) -> Vec<(usize, i8)> {
+    let tx = (sq % 9) as i32;
+    let ty = (sq / 9) as i32;
+    let mut result = Vec::new();
+    for from in 0..81usize {
+        let piece = squares[from];
+        if piece == EMPTY || (piece > 0) != (color > 0) {
+            continue;
+        }
+        let piece_type = piece.abs();
+        let x = (from % 9) as i32;
+        let y = (from / 9) as i32;
+        let mut attacks = false;
+        for &(dx, dy) in step_moves(piece_type) {
+            if x + dx == tx && y + dy * color as i32 == ty {
+                attacks = true;
+                break;
+            }
+        }
+        if !attacks {
+            for &(dx, dy) in slide_moves(piece_type) {
+                let dy = dy * color as i32;
+                let (mut nx, mut ny) = (x + dx, y + dy);
+                while (0..9).contains(&nx) && (0..9).contains(&ny) {
+                    if nx == tx && ny == ty {
+                        attacks = true;
+                        break;
+                    }
+                    if squares[(ny * 9 + nx) as usize] != EMPTY {
+                        break;
+                    }
+                    nx += dx;
+                    ny += dy;
+                }
+                if attacks {
+                    break;
+                }
+            }
+        }
+        if attacks {
+            result.push((from, piece_type));
+        }
+    }
+    result
+}
+
+impl Board {
     /// 盤上の駒の移動手を追加する。成りの可否と強制成りを処理する。
     fn append_board_move(
         &self,
@@ -874,6 +930,34 @@ pub fn perft(board: &mut Board, depth: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // why: SEEの土台として、利きの列挙が歩のような1マス駒と
+    // 金のような1マス駒の両方で正しいことを固定する。
+    #[test]
+    fn attackers_to_finds_step_pieces() {
+        let board = Board::from_sfen("4k4/9/4g4/4r4/4P4/9/9/9/4K4 b - 1");
+        // 5d（マス31）への先手の利きは5eの歩だけ。
+        let sente = attackers_to(&board.squares, 31, SENTE);
+        assert_eq!(sente, vec![(40, PAWN)]);
+        // 後手の利きは5cの金だけ（5dの飛車自身は含まない）。
+        let gote = attackers_to(&board.squares, 31, GOTE);
+        assert_eq!(gote, vec![(22, GOLD)]);
+    }
+
+    // why: 交換計算では、前の駒が消えた後に背後の滑り駒の利きが
+    // 現れる（X線）ことが本質になるため、その挙動を固定する。
+    #[test]
+    fn attackers_to_xray_through_vacated_square() {
+        let board = Board::from_sfen("k3r4/9/9/4p4/9/9/4R4/4R4/8K b - 1");
+        // 5gの飛車が5dを利かせ、5hの飛車は背後に隠れている。
+        let before = attackers_to(&board.squares, 31, SENTE);
+        assert_eq!(before, vec![(58, ROOK)]);
+        // 5gの飛車を取り除くと5hの飛車の利きが現れる。
+        let mut squares = board.squares;
+        squares[58] = EMPTY;
+        let after = attackers_to(&squares, 31, SENTE);
+        assert_eq!(after, vec![(67, ROOK)]);
+    }
 
     // why: 手生成の正しさは既知の perft 値でしか保証できないため、
     // Python版と一致した値を固定する。
