@@ -10,6 +10,14 @@
 //! 使い方:
 //!   train --data base.jsonl --data augmented.jsonl \
 //!       --epochs 20 --out nnue_weights.json
+//!
+//! --raw-score を付けると、目標を探索評価値そのものにする（勝率への
+//! 変換とクランプをしない）。深い探索で付け直したラベルのように、
+//! 評価値の尺度をそのまま学習したい場合に使う。詰みスコア級の
+//! サンプル（|score| >= 10000）は評価値ではなく詰み手数なので除く。
+//! --init 重みJSON を付けると、その重みから学習を始める（微調整）。
+//! 生スコア目標は誤差が大きくランダム初期化では活性化が死にやすい
+//! ため、学習済みの重みから小さい学習率で尺度だけを伸ばす用途を想定。
 
 use shogi_ai_rs::board::Board;
 use shogi_ai_rs::nnue::{extract_features, Network, Rng, SCORE_SCALE};
@@ -76,7 +84,11 @@ fn extract_sfen(line: &str) -> Option<String> {
 }
 
 /// JSONLファイルを (特徴量列, 目標スコア) の列に変換する。
-fn load_samples(path: &str) -> Vec<(Vec<u32>, f64)> {
+///
+/// raw_score が真なら目標は探索評価値そのものとし、詰みスコア級の
+/// サンプルは目標が評価値の尺度でないため除外する。偽なら従来通り
+/// 探索評価値と勝敗を混ぜた目標を作る。
+fn load_samples(path: &str, raw_score: bool) -> Vec<(Vec<u32>, f64)> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut samples = Vec::new();
     for line in text.lines() {
@@ -87,8 +99,16 @@ fn load_samples(path: &str) -> Vec<(Vec<u32>, f64)> {
         ) else {
             continue;
         };
+        let target = if raw_score {
+            if score.abs() >= 10000.0 {
+                continue;
+            }
+            score
+        } else {
+            target_score(score, result)
+        };
         let board = Board::from_sfen(&sfen);
-        samples.push((extract_features(&board), target_score(score, result)));
+        samples.push((extract_features(&board), target));
     }
     samples
 }
@@ -112,11 +132,12 @@ fn main() {
     let lr0: f64 = arg(&args, "--lr", "0.1").parse().unwrap();
     let seed: u64 = arg(&args, "--seed", "7").parse().unwrap();
     let out_path = arg(&args, "--out", "nnue_weights.json");
+    let raw_score = args.iter().any(|a| a == "--raw-score");
 
     let mut rng = Rng::new(seed);
     let mut samples = Vec::new();
     for path in &data_paths {
-        samples.extend(load_samples(path));
+        samples.extend(load_samples(path, raw_score));
     }
     shuffle(&mut samples, &mut rng);
     let holdout: Vec<(Vec<u32>, f64)> =
@@ -129,7 +150,10 @@ fn main() {
         .collect();
     println!("samples: train={} holdout={}", train.len(), holdout.len());
 
-    let mut network = Network::new(seed);
+    let mut network = match arg(&args, "--init", "").as_str() {
+        "" => Network::new(seed),
+        init_path => Network::load(init_path).expect("初期重みを読み込めません"),
+    };
     println!(
         "initial loss: train={:.4} holdout={:.4}",
         network.mean_loss(&train),
