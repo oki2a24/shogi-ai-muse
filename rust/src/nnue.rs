@@ -718,6 +718,48 @@ mod tests {
     use super::*;
     use crate::board::STARTPOS_SFEN;
 
+    // why: 乱数が決定的でなければ学習結果が再現できない。同じ種
+    // からは同じ列が、違う種からは違う列が出ることを確認する。
+    // あわせて uniform の範囲が指定どおりであることも見る。
+    #[test]
+    fn rng_is_deterministic() {
+        let mut a = Rng::new(42);
+        let mut b = Rng::new(42);
+        let mut c = Rng::new(43);
+        let seq_a: Vec<u64> = (0..8).map(|_| a.next_u64()).collect();
+        let seq_b: Vec<u64> = (0..8).map(|_| b.next_u64()).collect();
+        let seq_c: Vec<u64> = (0..8).map(|_| c.next_u64()).collect();
+        assert_eq!(seq_a, seq_b);
+        assert_ne!(seq_a, seq_c);
+        let mut r = Rng::new(7);
+        for _ in 0..100 {
+            let v = r.uniform(0.5);
+            assert!((-0.5..=0.5).contains(&v));
+        }
+    }
+
+    // why: 重みファイルの読み込みは自前のJSON解釈に依存するため、
+    // 数値・配列・オブジェクトの最小ケースが解釈できることと、
+    // 壊れた入力がエラーになることを確認する。
+    #[test]
+    fn json_parse_basics() {
+        let v = Json::parse("{\"a\": [1, -2.5], \"b\": 3}").unwrap();
+        let Json::Obj(entries) = v else {
+            panic!("オブジェクトとして解釈されるはず");
+        };
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "a");
+        let Json::Arr(items) = &entries[0].1 else {
+            panic!("配列として解釈されるはず");
+        };
+        assert_eq!(items.len(), 2);
+        assert!(matches!(items[0], Json::Num(n) if n == 1.0));
+        assert!(matches!(items[1], Json::Num(n) if n == -2.5));
+        assert!(matches!(entries[1].1, Json::Num(n) if n == 3.0));
+        assert!(Json::parse("[1,").is_err());
+        assert!(Json::parse("").is_err());
+    }
+
     #[test]
     fn startpos_feature_count() {
         // why: 初期局面は玉を除く駒が38枚あり、持ち駒はないため、

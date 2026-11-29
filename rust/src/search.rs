@@ -674,6 +674,48 @@ mod tests {
         assert_eq!(move_to_usi(m.unwrap()), "G*6c");
     }
 
+    // why: 置換表の詰みスコア正規化は、保存と参照で深さを打ち消し
+    // 合い、通常の評価値はそのまま通ることを確認する。境界の
+    // 内外で扱いが変わることも合わせて見る。
+    #[test]
+    fn tt_value_normalization_roundtrip() {
+        for ply in [0, 1, 5, 30] {
+            assert_eq!(tt_probe_value(tt_store_value(12345, ply), ply), 12345);
+            assert_eq!(tt_probe_value(tt_store_value(-12345, ply), ply), -12345);
+            let mate = MATE_SCORE - 10;
+            assert_eq!(tt_probe_value(tt_store_value(mate, ply), ply), mate);
+            let mated = -MATE_SCORE + 10;
+            assert_eq!(tt_probe_value(tt_store_value(mated, ply), ply), mated);
+        }
+        // 境界の外（詰みでない値）は深さで変化しない
+        assert_eq!(tt_store_value(MATE_SCORE - 1001, 7), MATE_SCORE - 1001);
+        assert_eq!(tt_probe_value(-MATE_SCORE + 1001, 7), -MATE_SCORE + 1001);
+        // 詰みの値は保存で深さの分だけ離れ、参照で戻る
+        assert_eq!(tt_store_value(MATE_SCORE - 10, 3), MATE_SCORE - 7);
+        assert_eq!(tt_probe_value(MATE_SCORE - 7, 3), MATE_SCORE - 10);
+    }
+
+    // why: 取る手の判定は並び替えと剪定の前提であり、打ち手は
+    // 取る手ではなく、空きマスへの移動も取らないことを確認する。
+    #[test]
+    fn is_capture_classification() {
+        let board = Board::from_sfen("4k4/9/9/4p4/4G4/9/9/9/4K4 b - 1");
+        assert!(is_capture(&board, board.parse_usi_move("5e5d")));
+        assert!(!is_capture(&board, board.parse_usi_move("5e5f")));
+        let board = Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b G 1");
+        assert!(!is_capture(&board, board.parse_usi_move("G*5d")));
+    }
+
+    // why: 相手の大駒が無防備に取れる局面では、その手を選ぶ。
+    // 静止探索と本探索が取る手を正しく評価できることの確認。
+    #[test]
+    fn search_captures_hanging_rook() {
+        let mut board = Board::from_sfen("k8/9/9/9/4R4/9/4r4/9/4K4 b - 1");
+        let mut searcher = Searcher::default();
+        let (m, _score) = searcher.search_bestmove(&mut board, 3, None, None);
+        assert_eq!(move_to_usi(m.unwrap()), "5e5g");
+    }
+
     // why: 初期局面の浅い探索は定跡手 7g7f を返し、評価が大きく
     // 偏らないことを確認する（Python版のベンチマークと一致）。
     #[test]

@@ -907,4 +907,129 @@ mod tests {
             assert_eq!(board.hash, hash);
         }
     }
+
+    // why: 持ち駒と成り駒を含む局面でも、打つ手・取る手を含む
+    // 全合法手の往復で局面とハッシュが戻ることを保証する。
+    #[test]
+    fn make_unmake_restores_with_hands() {
+        let sfen = "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28";
+        let mut board = Board::from_sfen(sfen);
+        let before = board.to_sfen();
+        let hash = board.hash;
+        for m in board.legal_moves() {
+            board.make_move(m);
+            board.unmake_move();
+            assert_eq!(board.to_sfen(), before);
+            assert_eq!(board.hash, hash);
+        }
+    }
+
+    // why: 手順が違っても同じ局面は同じハッシュになることが
+    // 置換表の前提であり、ハッシュ計算の経路依存ミスを検出する。
+    #[test]
+    fn hash_matches_for_transposition() {
+        let play = |moves: &[&str]| {
+            let mut board = Board::from_sfen(STARTPOS_SFEN);
+            for u in moves {
+                let m = board.parse_usi_move(u);
+                board.make_move(m);
+            }
+            board
+        };
+        let a = play(&["7g7f", "3c3d", "2g2f"]);
+        let b = play(&["2g2f", "3c3d", "7g7f"]);
+        assert_eq!(a.hash, b.hash);
+        assert_eq!(a.to_sfen(), b.to_sfen());
+    }
+
+    // why: is_attacked は王手判定の要であり、駒種ごとの利きの違い
+    // （銀と金、桂の跳び、大駒の遮断）を切り分けて確認する。
+    #[test]
+    fn is_attacked_by_each_piece() {
+        let sq = |x: usize, y: usize| y * 9 + x;
+        // 先手の銀（5e）: 前・斜め前・斜め後ろに利き、真後ろと横には利かない
+        let board = Board::from_sfen("4k4/9/9/9/4S4/9/9/9/4K4 b - 1");
+        assert!(board.is_attacked(sq(4, 3), SENTE));
+        assert!(board.is_attacked(sq(3, 3), SENTE));
+        assert!(board.is_attacked(sq(5, 5), SENTE));
+        assert!(!board.is_attacked(sq(4, 5), SENTE));
+        assert!(!board.is_attacked(sq(3, 4), SENTE));
+        // 後手の銀は向きが逆になる
+        let board = Board::from_sfen("4k4/9/9/9/4s4/9/9/9/4K4 b - 1");
+        assert!(board.is_attacked(sq(4, 5), -SENTE));
+        assert!(!board.is_attacked(sq(4, 3), -SENTE));
+        // 桂は前方2・横1にだけ利く
+        let board = Board::from_sfen("4k4/9/9/9/4N4/9/9/9/4K4 b - 1");
+        assert!(board.is_attacked(sq(3, 2), SENTE));
+        assert!(board.is_attacked(sq(5, 2), SENTE));
+        assert!(!board.is_attacked(sq(4, 2), SENTE));
+        // 金は斜め後ろに利かない
+        let board = Board::from_sfen("4k4/9/9/9/4G4/9/9/9/4K4 b - 1");
+        assert!(board.is_attacked(sq(4, 5), SENTE));
+        assert!(board.is_attacked(sq(3, 4), SENTE));
+        assert!(!board.is_attacked(sq(3, 5), SENTE));
+        // 飛車は遮る駒の先に利かない（歩自身が利かせる(4,1)は避け、
+        // その先の(4,0)で確認する）
+        let board = Board::from_sfen("4k4/9/4P4/9/4R4/9/9/9/4K4 b - 1");
+        assert!(board.is_attacked(sq(4, 2), SENTE));
+        assert!(!board.is_attacked(sq(4, 0), SENTE));
+        assert!(board.is_attacked(sq(0, 4), SENTE));
+    }
+
+    // why: 金と銀は動ける方向が一部だけ違う。その違いが手生成に
+    // 正しく表れることを、行き先の集合で確認する。
+    #[test]
+    fn gold_and_silver_move_destinations() {
+        let dests = |sfen: &str| {
+            let mut board = Board::from_sfen(sfen);
+            let mut v: Vec<usize> = board
+                .legal_moves()
+                .iter()
+                .filter(|&&m| move_from_sq(m) == 40)
+                .map(|&m| move_to_sq(m))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            dests("4k4/9/9/9/4G4/9/9/9/4K4 b - 1"),
+            vec![30, 31, 32, 39, 41, 49]
+        );
+        assert_eq!(
+            dests("4k4/9/9/9/4S4/9/9/9/4K4 b - 1"),
+            vec![30, 31, 32, 48, 50]
+        );
+    }
+
+    // why: USI表記の解釈（成り・打ち・駒種）が手の内部表現に
+    // 正しく写ることを確認する。
+    #[test]
+    fn parse_usi_move_variants() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let m = board.parse_usi_move("7g7f");
+        assert!(!move_is_promotion(m));
+        assert!(!move_is_drop(m));
+        assert_eq!(move_to_usi(m), "7g7f");
+        let m = board.parse_usi_move("7g7f+");
+        assert!(move_is_promotion(m));
+        let board = Board::from_sfen("4k4/9/9/9/9/8B/9/9/4K4 b G 1");
+        let m = board.parse_usi_move("G*5b");
+        assert!(move_is_drop(m));
+        assert_eq!(move_drop_type(m), GOLD);
+        assert_eq!(move_to_usi(m), "G*5b");
+    }
+
+    // why: 二歩は打ち手生成で除外されなければならない。歩のある
+    // 筋への歩打ちが合法手に含まれず、他の筋には打てることを確認する。
+    #[test]
+    fn pawn_drop_respects_nifu() {
+        let mut board = Board::from_sfen("4k4/9/9/4P4/9/9/9/9/4K4 b P 1");
+        let moves = board.legal_moves();
+        assert!(moves.iter().all(|&m| !(move_is_drop(m)
+            && move_drop_type(m) == PAWN
+            && move_to_sq(m) % 9 == 4)));
+        assert!(moves.iter().any(|&m| move_is_drop(m)
+            && move_drop_type(m) == PAWN
+            && move_to_sq(m) % 9 != 4));
+    }
 }
