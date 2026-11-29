@@ -48,6 +48,15 @@
 
 ## テスト
 
+- 整形（rustfmt）と静的解析（clippy）は、コミット前に毎回実行します
+  （rust/ で実行）。
+  - `cargo fmt --check`（差分が出たら `cargo fmt` で適用してから
+    コミットします）
+  - `cargo clippy --all-targets -- -D warnings`（警告ゼロを保ちます）
+  後からまとめてかけると、意味のある変更と整形の差分が混ざって
+  読みにくくなるため、毎回の変更のタイミングで回すのが前提です。
+  導入は `rustup component add rustfmt clippy` で、設定ファイルは
+  置かず、どちらもデフォルト設定を使います。
 - 行動を変える変更では、ユニットテストを実行します
   （`cargo test`）。
 - 探索・評価・盤面（`rust/src/search.rs`、`rust/src/evaluate.rs`、
