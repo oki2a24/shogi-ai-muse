@@ -2,6 +2,16 @@
 
 将棋AIエンジン。USIプロトコルに対応し、将棋GUI（将棋所・ShogiGUIなど）から利用できることを目標に開発する。
 
+## ShogiHome で遊ぶ（Rust 版が主力）
+
+現在いちばん強いのは Rust 版（`rust/`）です。自分の PC でビルドして
+ShogiHome で対局する手順を、対象別に用意しています。
+
+- 人間用: `docs/shogihome-human.md` — ビルドから ShogiHome への
+  エンジン登録、対局、更新、トラブルシューティングまで
+- AI 用: `docs/shogihome-ai.md` — AI エージェントに作業させるための
+  コピー＆ペースト用プロンプトと、AI が従う作業手順・制約
+
 ## 構成
 
 - `shogi_ai/board.py` — 盤面表現、SFENの読み書き、合法手生成
