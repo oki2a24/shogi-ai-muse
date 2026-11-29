@@ -357,8 +357,69 @@ pub fn evaluate_weighted(board: &Board, weights: &[i32; N_WEIGHTS]) -> i32 {
 }
 
 /// 局面を先手視点で評価する。正が先手有利、負が後手有利。
+///
+/// 特徴量配列を経由せず、盤面走査の中で重みとの積を直接累積する。
+/// 特徴量の大半は0なので、641要素の内積を毎回計算するより速い。
+/// 計算内容は evaluate_weighted(board, &DEFAULT_WEIGHTS) と同一である。
 pub fn evaluate(board: &Board) -> i32 {
-    evaluate_weighted(board, &DEFAULT_WEIGHTS)
+    let w = &DEFAULT_WEIGHTS;
+    let mut score = 0i32;
+    let king_sq = [board.king_square(SENTE), board.king_square(-SENTE)];
+    let king_x = [(king_sq[0] % 9) as i32, (king_sq[1] % 9) as i32];
+    let king_y = [(king_sq[0] / 9) as i32, (king_sq[1] / 9) as i32];
+    for (sq, &piece) in board.squares.iter().enumerate() {
+        if piece == 0 {
+            continue;
+        }
+        let piece_type = piece.abs();
+        let color = if piece > 0 { SENTE } else { -SENTE };
+        let sign = color as i32;
+        let x = (sq % 9) as i32;
+        let y = (sq / 9) as i32;
+        let xx = if color == SENTE { x } else { 8 - x };
+        let yy = if color == SENTE { y } else { 8 - y };
+        let cx = xx.min(8 - xx);
+        if let Some(t) = pst_type_index(piece_type) {
+            score += sign * w[t * PST_SQUARES + (yy * 5 + cx) as usize];
+        }
+        match piece_type {
+            BISHOP | HORSE => {
+                score += sign * w[F_SLIDER_ACTIVITY] * slider_activity(board, x, y, &BISHOP_DIRS);
+            }
+            ROOK | DRAGON => {
+                score += sign * w[F_SLIDER_ACTIVITY] * slider_activity(board, x, y, &ROOK_DIRS);
+            }
+            _ => {}
+        }
+        let enemy = if color == SENTE { 1 } else { 0 };
+        let distance = (x - king_x[enemy]).abs() + (y - king_y[enemy]).abs();
+        if distance < 6 {
+            if is_defender(piece_type) {
+                score += sign * w[F_DEFENDER_PROXIMITY] * (6 - distance);
+            } else if piece_type == HORSE || piece_type == DRAGON {
+                score += sign * w[F_BIG_PROXIMITY] * (6 - distance);
+            }
+        }
+    }
+    for color in [SENTE, -SENTE] {
+        let ci = if color == SENTE { 0 } else { 1 };
+        let sign = color as i32;
+        for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+            let idx = match piece_type {
+                PAWN => F_HAND_PAWN,
+                LANCE => F_HAND_LANCE,
+                KNIGHT => F_HAND_KNIGHT,
+                SILVER => F_HAND_SILVER,
+                GOLD => F_HAND_GOLD,
+                BISHOP => F_HAND_BISHOP,
+                ROOK => F_HAND_ROOK,
+                _ => continue,
+            };
+            score += sign * w[idx] * board.hands[ci][i] as i32;
+        }
+        score += sign * w[F_KING_SAFETY] * count_king_defenders(board, color);
+    }
+    score
 }
 
 #[cfg(test)]
@@ -480,5 +541,20 @@ mod tests {
         let b = evaluate(&Board::from_sfen("4k4/9/9/4P4/9/9/9/9/4K4 b - 1"));
         assert_eq!(a, 118);
         assert_eq!(b, 127);
+    }
+
+    // why: evaluate は高速化のため特徴量配列を経由せず直接累積する。
+    // 特徴量経由の evaluate_weighted と一致しなければ、高速化の
+    // 実装ミスで評価がずれるため、持ち駒と大駒を含む局面で確認する。
+    #[test]
+    fn evaluate_matches_weighted() {
+        for sfen in [
+            STARTPOS_SFEN,
+            "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28",
+            "ln1gkgsnl/1r5b1/pp1pppppp/2p3P2/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL w - 1",
+        ] {
+            let board = Board::from_sfen(sfen);
+            assert_eq!(evaluate(&board), evaluate_weighted(&board, &DEFAULT_WEIGHTS));
+        }
     }
 }
