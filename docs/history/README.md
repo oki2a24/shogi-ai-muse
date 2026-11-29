@@ -1,0 +1,50 @@
+# 開発履歴の索引
+
+このプロジェクトの判断・試行・教訓の記録置き場です。
+常時読み込むための文書ではありません。「なぜこうしたのか」
+「それは試したことがあるか」を調べるときに、この索引を検索し、
+該当する記録だけを開いてください。
+
+## 運用ルール
+
+1. 採用・却下の判断をしたら、その変更と同じコミット系列の中で、
+   `template.md` に従って記録を追加し、この索引にも 1 行足す。
+2. 確定した記録は編集しない（誤字とリンクの修正を除く）。
+   覆す場合は新しい記録を作り、旧記録の `status` と
+   `superseded_by`、新記録の `supersedes` を相互に更新する。
+3. 見出しと front matter の項目名は template.md と完全に一致させる。
+4. 「なぜ／試したか」への回答は、この索引と記録を根拠にし、
+   記録 ID を引用する。記憶や推測で答えない。
+
+## 決定（decisions）
+
+| ID | 日付 | 状態 | タグ | 要約 |
+|---|---|---|---|---|
+| [ADR-0001](decisions/0001-from-scratch-no-external-assets.md) | 2026-11-28 | accepted | policy, training-data | ゼロから作る。他エンジンのコード・将棋ライブラリ・外部棋譜・外部クレートを使わない |
+| [ADR-0002](decisions/0002-rust-mainline.md) | 2026-11-28 | accepted | rust, python, cpp | 実装の系譜： Python が原点、C++ が検証済み参照、Rust が主力。Python は絶対の正解（オラクル）ではない |
+| [ADR-0003](decisions/0003-adoption-by-measured-matches.md) | 2026-11-29 | accepted | evaluation, matches | 採用は対局の実測で決める。静的指標では採用しない。2 段階ゲートはその運用形 |
+| [ADR-0004](decisions/0004-difficulty-levels.md) | 2026-11-29 | accepted | difficulty, usi, shogihome | Difficulty Lv1〜Lv5 で過去の強さを選べるようにした。定義は DIFFICULTY_LEVELS 表に一本化 |
+| [ADR-0005](decisions/0005-history-archive.md) | 2026-11-29 | accepted | documentation | 開発履歴をこのアーカイブに記録する。AGENTS.md には参照だけを置く |
+
+## 実験（experiments、却下を含む）
+
+| ID | 日付 | 状態 | タグ | 要約 |
+|---|---|---|---|---|
+| [EXP-0001](experiments/0001-round5-nmp-lmr.md) | 2026-11-28 | kept | search, nmp, lmr | ラウンド5： NMP と LMR を採用。中盤 depth 9 が 44.4 秒→0.78 秒、300ms 対局 15–5 |
+| [EXP-0002](experiments/0002-round6-tt-fix.md) | 2026-11-29 | kept | search, tt | ラウンド6： TT の詰みスコア正規化の修正を採用。評価パッケージと futility は却下 |
+| [EXP-0003](experiments/0003-round7-tuning-nnue.md) | 2026-11-29 | discarded | evaluation, texel, nnue | ラウンド7： Texel 調整した重み、aspiration、NNUE 再学習（相関 0.900）をすべて却下 |
+| [EXP-0004](experiments/0004-round8-see-ordering.md) | 2026-11-29 | kept | search, see, ordering | ラウンド8： SEE による指し手順序付けと負 SEE の降格を採用。これが現在の最強構成の到達点 |
+| [EXP-0005](experiments/0005-rounds9-10-search-tweaks.md) | 2026-11-29 | discarded | search | ラウンド9〜10： 探索の小改良 7 件が連続で却下。この規模での局所最適と判断 |
+| [EXP-0006](experiments/0006-round11-nnue-diagnosis.md) | 2026-11-29 | discarded | nnue, evaluation | ラウンド11： NNUE の障害は探索木の膨張（約 2.9 倍）と診断。スケール補正は 0–20 で却下 |
+| [EXP-0007](experiments/0007-round12-deep-labels.md) | 2026-11-29 | discarded | nnue, training-data | ラウンド12： 30,000 局面を 100k ノードで付け直しても NNUE は固定ノードで 0–20 |
+| [EXP-0008](experiments/0008-round13-output-scale.md) | 2026-11-29 | discarded | nnue, training | ラウンド13： 出力圧縮の原因（目標クランプ ±1556）を直し相関 0.981 でも 0–20。木の膨張は不変 |
+| [EXP-0009](experiments/0009-round14-pst-refactor.md) | 2026-11-29 | kept | evaluation, pst | ラウンド14： 評価関数の PST 化（強さ中立の基盤整備）を採用。調整した PST 重みは 3–17 で却下 |
+| [EXP-0010](experiments/0010-round15-giving-check-extension.md) | 2026-11-29 | discarded | search, extensions | ラウンド15： 王手をかける側の延長はベンチ段階で爆発（終盤 depth 8 が 300 秒で終わらない）。対局に進まず却下 |
+
+## 教訓（lessons）
+
+| ID | 日付 | 状態 | タグ | 要約 |
+|---|---|---|---|---|
+| [LES-0001](lessons/0001-measurement-pitfalls.md) | 2026-11-29 | active | benchmarking | 計測の落とし穴： v10base バイナリの異常な速さ、nnue_weights.json の置き場所による評価の silent な切り替わり |
+| [LES-0002](lessons/0002-static-metrics-dont-predict.md) | 2026-11-29 | active | evaluation, nnue | 静的指標（相関・損失）は対局の強さを予測しない。ラウンド 7・11〜14 の証拠の集約 |
+| [LES-0003](lessons/0003-mutation-testing-baseline.md) | 2026-11-29 | active | testing, mutation | ミューテーションテストの導入（ラウンド6）と検出漏れの基準値。再実施はラウンド 7〜15 で欠落していた |
