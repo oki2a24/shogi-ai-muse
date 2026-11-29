@@ -1116,4 +1116,23 @@ mod tests {
             && move_drop_type(m) == PAWN
             && move_to_sq(m) % 9 != 4));
     }
+
+    // why: ヌルムーブは手番側のハッシュを反転させるだけであり、
+    // 2回行えば元のハッシュに戻らなければならない。XOR以外の
+    // 演算への書き換え（|= など）ではこの復元が壊れる。
+    #[test]
+    fn null_move_toggles_hash_and_restores() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let h0 = board.hash;
+        board.make_null_move();
+        assert_ne!(board.hash, h0);
+        assert_eq!(board.turn, GOTE);
+        board.make_null_move();
+        assert_eq!(board.hash, h0);
+        assert_eq!(board.turn, SENTE);
+        board.unmake_move();
+        board.unmake_move();
+        assert_eq!(board.hash, h0);
+        assert_eq!(board.turn, SENTE);
+    }
 }

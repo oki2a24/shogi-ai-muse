@@ -557,4 +557,140 @@ mod tests {
             assert_eq!(evaluate(&board), evaluate_weighted(&board, &DEFAULT_WEIGHTS));
         }
     }
+
+    // why: piece_value はSEEと順序付けの基礎であり、駒種ごとの値を
+    // 全種固定しないと、特定の駒種の値の取り違え（match の腕の
+    // 欠落など）を検出できない。
+    #[test]
+    fn piece_value_covers_all_types() {
+        assert_eq!(piece_value(PAWN), 100);
+        assert_eq!(piece_value(LANCE), 300);
+        assert_eq!(piece_value(KNIGHT), 320);
+        assert_eq!(piece_value(SILVER), 440);
+        assert_eq!(piece_value(GOLD), 490);
+        assert_eq!(piece_value(BISHOP), 820);
+        assert_eq!(piece_value(ROOK), 880);
+        assert_eq!(piece_value(KING), 0);
+        assert_eq!(piece_value(PPAWN), 520);
+        assert_eq!(piece_value(PLANCE), 520);
+        assert_eq!(piece_value(PKNIGHT), 520);
+        assert_eq!(piece_value(PSILVER), 520);
+        assert_eq!(piece_value(HORSE), 1050);
+        assert_eq!(piece_value(DRAGON), 1150);
+        assert_eq!(piece_value(0), 0);
+        assert_eq!(piece_value(99), 0);
+    }
+
+    // why: PSTの種別添字は駒種ごとに一意でなければならず、成り駒の
+    // 対応が欠けると、その駒が評価から静かに消える。
+    #[test]
+    fn pst_type_index_covers_all_types() {
+        let types = [
+            PAWN, LANCE, KNIGHT, SILVER, GOLD, BISHOP, ROOK, PPAWN, PLANCE, PKNIGHT, PSILVER,
+            HORSE, DRAGON, KING,
+        ];
+        for (i, t) in types.iter().enumerate() {
+            assert_eq!(pst_type_index(*t), Some(i), "piece {t}");
+        }
+        assert_eq!(pst_type_index(0), None);
+    }
+
+    // why: 玉のPSTは敵陣側の行が負の値であり、符号が反転すると
+    // 「玉が敵陣にいるほど良い」という逆転した評価になる。
+    // ラウンド14で従来評価と一致させた初期値の契約として固定する。
+    #[test]
+    fn king_pst_negative_rows() {
+        let base = 13 * PST_SQUARES;
+        for (row, expected) in [(0, -120), (1, -90), (2, -60), (3, -30)] {
+            for cx in 0..5 {
+                assert_eq!(DEFAULT_WEIGHTS[base + row * 5 + cx], expected);
+            }
+        }
+    }
+
+    // why: 特徴量の集計は評価の土台であり、成り駒のPST行・持ち駒・
+    // 大駒の利き・接近ボーナスを特徴量の段階で固定しないと、
+    // evaluate の合計値だけではどの項が壊れたか分からない。
+    #[test]
+    fn extract_features_components() {
+        // 成り駒は専用のPST行に立つ（中央のマスは行内の添字24）
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/4+L4/9/9/9/4K4 b - 1"));
+        assert_eq!(f[8 * PST_SQUARES + 24], 1);
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/4+N4/9/9/9/4K4 b - 1"));
+        assert_eq!(f[9 * PST_SQUARES + 24], 1);
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/4+S4/9/9/9/4K4 b - 1"));
+        assert_eq!(f[10 * PST_SQUARES + 24], 1);
+        // 持ち駒は種別ごとの特徴量に、先手は正・後手は負で立つ
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b RBGSNLP 1"));
+        for idx in [
+            F_HAND_PAWN,
+            F_HAND_LANCE,
+            F_HAND_KNIGHT,
+            F_HAND_SILVER,
+            F_HAND_GOLD,
+            F_HAND_BISHOP,
+            F_HAND_ROOK,
+        ] {
+            assert_eq!(f[idx], 1, "hand feature {idx}");
+        }
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b p 1"));
+        assert_eq!(f[F_HAND_PAWN], -1);
+        // 大駒の利きは遮る駒のマスまで数える（中央の角・飛は16マス）
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/4B4/9/9/9/4K4 b - 1"));
+        assert_eq!(f[F_SLIDER_ACTIVITY], 16);
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/4R4/9/9/9/4K4 b - 1"));
+        assert_eq!(f[F_SLIDER_ACTIVITY], 16);
+        // 敵玉への接近: 距離4の金は (6-4)=2、距離4の龍は大駒接近に2。
+        // 距離5は1、距離6は境界の外で加算されない。
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/4G4/9/9/9/4K4 b - 1"));
+        assert_eq!(f[F_DEFENDER_PROXIMITY], 2);
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/4+R4/9/9/9/4K4 b - 1"));
+        assert_eq!(f[F_BIG_PROXIMITY], 2);
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/9/4S4/9/9/4K4 b - 1"));
+        assert_eq!(f[F_DEFENDER_PROXIMITY], 1);
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/9/9/4S4/9/4K4 b - 1"));
+        assert_eq!(f[F_DEFENDER_PROXIMITY], 0);
+    }
+
+    // why: 玉の安全度は「隣接する味方の金銀系」だけを数える。
+    // 敵駒・非守り駒・2マス先を数えると安全度が水増しされ、
+    // 評価が歪むため、数える条件を直接固定する。
+    #[test]
+    fn count_king_defenders_conditions() {
+        let b = Board::from_sfen("4k4/9/9/9/9/9/9/9/4KG3 b - 1");
+        assert_eq!(count_king_defenders(&b, SENTE), 1);
+        let b = Board::from_sfen("4k4/9/9/9/9/9/9/9/3SKG3 b - 1");
+        assert_eq!(count_king_defenders(&b, SENTE), 2);
+        // 敵の金が隣接しても数えない
+        let b = Board::from_sfen("4k4/9/9/9/9/9/9/5g3/4K4 b - 1");
+        assert_eq!(count_king_defenders(&b, SENTE), 0);
+        // 歩は守り駒ではない
+        let b = Board::from_sfen("4k4/9/9/9/9/9/9/9/4KP3 b - 1");
+        assert_eq!(count_king_defenders(&b, SENTE), 0);
+        // 2マス先の金は数えない
+        let b = Board::from_sfen("4k4/9/9/9/9/9/5G3/9/4K4 b - 1");
+        assert_eq!(count_king_defenders(&b, SENTE), 0);
+        // 隅の玉では盤外を除いて数える
+        let b = Board::from_sfen("4k4/9/9/9/9/9/9/8G/7GK b - 1");
+        assert_eq!(count_king_defenders(&b, SENTE), 2);
+    }
+
+    // why: ベンチ局面の評価値を固定し、玉の座標計算や接近・安全度の
+    // 境界が絡む書き換えを、合計値の段階でも検出できるようにする。
+    // 値は検証済みの現行実装の出力である。
+    #[test]
+    fn evaluate_bench_positions_pinned() {
+        assert_eq!(
+            evaluate(&Board::from_sfen(
+                "ln1gkgsnl/1r5b1/pp1pppppp/2p3P2/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL w - 1"
+            )),
+            591
+        );
+        // 玉が隅にいる局面では、玉の座標計算の取り違えが接近
+        // ボーナスに直結する。
+        assert_eq!(
+            evaluate(&Board::from_sfen("8k/7G1/9/9/9/9/9/9/4K4 b - 1")),
+            505
+        );
+    }
 }

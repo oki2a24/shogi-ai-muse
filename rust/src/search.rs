@@ -862,6 +862,100 @@ mod tests {
         );
     }
 
+    // why: apply_difficulty は USI の Difficulty 指定を探索器へ
+    // 届ける唯一の経路であり、ここが無言で壊れると全段階が
+    // 既定値に固定されてしまう。範囲外は丸められることも見る。
+    #[test]
+    fn apply_difficulty_changes_config() {
+        let mut s = Searcher::default();
+        s.apply_difficulty(1);
+        assert_eq!(s.config, difficulty_config(1));
+        assert!(!s.config.use_nmp);
+        s.apply_difficulty(99);
+        assert_eq!(s.config, difficulty_config(difficulty_count()));
+    }
+
+    // why: 置換表の正規化は境界値ちょうど（MATE_SCORE-1000）では
+    // 深さを加減しない。境界を含むか否かで詰み距離の扱いが
+    // 変わるため、既存の往復テストに加えて境界そのものを固定する。
+    #[test]
+    fn tt_value_boundary_is_exclusive() {
+        assert_eq!(tt_store_value(MATE_SCORE - 1000, 5), MATE_SCORE - 1000);
+        assert_eq!(tt_probe_value(MATE_SCORE - 1000, 5), MATE_SCORE - 1000);
+        assert_eq!(tt_store_value(-MATE_SCORE + 1000, 5), -MATE_SCORE + 1000);
+        assert_eq!(tt_probe_value(-MATE_SCORE + 1000, 5), -MATE_SCORE + 1000);
+        // 境界の1つ内側は正規化の対象になる
+        assert_eq!(tt_store_value(MATE_SCORE - 999, 5), MATE_SCORE - 994);
+        assert_eq!(tt_store_value(-MATE_SCORE + 999, 5), -MATE_SCORE + 994);
+    }
+
+    // why: キラー手は新しい手を先頭へ、前の手を2番手へずらして
+    // 記録し、同じ手の再記録では入れ替えない。この順序が
+    // 並び替えの前提になっている。
+    #[test]
+    fn record_killer_shifts_previous() {
+        let mut s = Searcher::default();
+        s.record_killer(0, 111);
+        s.record_killer(0, 222);
+        assert_eq!(s.killers[0], [222, 111]);
+        s.record_killer(0, 222);
+        assert_eq!(s.killers[0], [222, 111]);
+        s.record_killer(3, 333);
+        assert_eq!(s.killers[3], [333, u16::MAX]);
+    }
+
+    // why: 並び替えは Difficulty の段階で意味が変わる。最強構成
+    // （Lv5）では損な取る手が静かな手より後ろへ下がり、Lv1 では
+    // MVV-LVA の加点で取る手が前に出ることを、同じ局面で固定する。
+    #[test]
+    fn ordered_moves_follow_difficulty_config() {
+        let mut board = Board::from_sfen("k7r/9/9/4r3p/4P4/9/9/8R/4KG3 b - 1");
+        let moves: Vec<u16> = board
+            .legal_moves()
+            .into_iter()
+            .filter(|m| {
+                let u = move_to_usi(*m);
+                u == "5e5d" || u == "1h1d" || u == "4i4h"
+            })
+            .collect();
+        assert_eq!(moves.len(), 3);
+        let pos = |ordered: &[u16], usi: &str| {
+            ordered
+                .iter()
+                .position(|m| move_to_usi(*m) == usi)
+                .unwrap()
+        };
+        // Lv5（既定）: 得な取る手が先頭、損な取る手は静かな手より後ろ
+        let s = Searcher::default();
+        let ordered = s.ordered_moves(&board, moves.clone(), None, 0);
+        assert_eq!(move_to_usi(ordered[0]), "5e5d");
+        assert!(pos(&ordered, "1h1d") > pos(&ordered, "4i4h"));
+        // Lv1: 損な取る手でも MVV-LVA の加点で静かな手より前に出る
+        let mut s1 = Searcher::default();
+        s1.apply_difficulty(1);
+        let ordered = s1.ordered_moves(&board, moves, None, 0);
+        assert_eq!(move_to_usi(ordered[0]), "5e5d");
+        assert!(pos(&ordered, "1h1d") < pos(&ordered, "4i4h"));
+    }
+
+    // why: 3段の取り合いでは、利得列を後方へ畳み込む計算が要る。
+    // 飛車で歩を取り、歩で取り返され、角でさらに取り返す交換が
+    // -680 になることを固定し、畳み込みの符号ミスを検出する。
+    #[test]
+    fn see_three_stage_exchange() {
+        let board = Board::from_sfen("k6B1/9/4p4/4p4/9/9/9/4R4/4K4 b - 1");
+        assert_eq!(see(&board, board.parse_usi_move("5h5d")), -680);
+    }
+
+    // why: SEEは打ち手と取らない手では定義上0であり、並び替え側が
+    // この前提で分岐しているため固定する。
+    #[test]
+    fn see_zero_for_drop_and_quiet() {
+        let board = Board::from_sfen("4k4/9/9/4p4/4G4/9/9/9/4K4 b G 1");
+        assert_eq!(see(&board, board.parse_usi_move("5e5f")), 0);
+        assert_eq!(see(&board, board.parse_usi_move("G*5d")), 0);
+    }
+
     // why: 1手詰みを見つけられることは、探索と手生成が連携して
     // 正しく動く最小の証拠になる。
     #[test]
@@ -906,9 +1000,6 @@ mod tests {
         assert_eq!(tt_probe_value(MATE_SCORE - 7, 3), MATE_SCORE - 10);
     }
 
-    // why: 取る手の判定は並び替えと剪定の前提であり、打ち手は
-    // 取る手ではなく、空きマスへの移動も取らないことを確認する。
-    #[test]
     // why: SEEの基本形として、守られていない飛車を歩で取る手が
     // 飛車の価値そのままの得になることを固定する。
     #[test]
@@ -941,6 +1032,11 @@ mod tests {
         assert_eq!(see(&board, board.parse_usi_move("5g5d")), 100);
     }
 
+    // why: 取る手の判定は並び替えと剪定の前提であり、打ち手は
+    // 取る手ではなく、空きマスへの移動も取らないことを確認する。
+    // （このテストは #[test] の付け忘れで長期間実行されておらず、
+    // is_capture の変異が検出漏れになっていた。）
+    #[test]
     fn is_capture_classification() {
         let board = Board::from_sfen("4k4/9/9/4p4/4G4/9/9/9/4K4 b - 1");
         assert!(is_capture(&board, board.parse_usi_move("5e5d")));
