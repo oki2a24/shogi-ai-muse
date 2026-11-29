@@ -1,9 +1,15 @@
 //! 静的評価関数（Rust版）。Python版 evaluate.py と同じ計算を行う。
 //! 評価値は先手視点で、歩を約100とする単位で返す。
 //!
-//! 評価は「特徴量×重み」の内積として表す。特徴量は先手分から後手分を
-//! 引いた符号付きの集計であり、重みを差し替えれば評価を調整できる。
-//! 重みの初期値は従来の手作業の定数と一致し、評価値は従来と同一になる。
+//! 評価は「特徴量×重み」の内積として表す。盤上の駒は駒種ごとの
+//! 駒位置テーブル（PST: 段×左右対称化した筋の45マス）で評価し、
+//! 持ち駒・敵玉への接近・大駒の利き・玉の安全度は個別の特徴量で
+//! 評価する。特徴量は先手分から後手分を引いた符号付きの集計であり、
+//! 重みを差し替えれば評価を調整できる。
+//!
+//! PSTの初期値は、従来の37特徴の線形評価（駒価値＋前進・中央などの
+//! 集計項）と全局面で一致するよう、集計項をマスごとに畳み込んで
+//! 構成してある。したがって初期状態の評価値は従来と同一である。
 
 use crate::board::{
     Board, BISHOP, DRAGON, GOLD, HAND_TYPES, HORSE, KING, KNIGHT, LANCE, PAWN,
@@ -11,81 +17,218 @@ use crate::board::{
 };
 
 /// 特徴量と重みの個数。
-pub const N_WEIGHTS: usize = 37;
+pub const N_WEIGHTS: usize = 641;
 
-// 特徴量の添字。意味は extract_features の実装と DEFAULT_WEIGHTS を参照。
-const F_PAWN: usize = 0;
-const F_LANCE: usize = 1;
-const F_KNIGHT: usize = 2;
-const F_SILVER: usize = 3;
-const F_GOLD: usize = 4;
-const F_BISHOP: usize = 5;
-const F_ROOK: usize = 6;
-const F_PPAWN: usize = 7;
-const F_PLANCE: usize = 8;
-const F_PKNIGHT: usize = 9;
-const F_PSILVER: usize = 10;
-const F_HORSE: usize = 11;
-const F_DRAGON: usize = 12;
-const F_HAND_PAWN: usize = 13;
-const F_HAND_LANCE: usize = 14;
-const F_HAND_KNIGHT: usize = 15;
-const F_HAND_SILVER: usize = 16;
-const F_HAND_GOLD: usize = 17;
-const F_HAND_BISHOP: usize = 18;
-const F_HAND_ROOK: usize = 19;
-const F_PAWN_ADVANCE: usize = 20;
-const F_LANCE_ADVANCE: usize = 21;
-const F_KNIGHT_CENTER: usize = 22;
-const F_KNIGHT_ADVANCE: usize = 23;
-const F_SILVER_CENTER: usize = 24;
-const F_SILVER_ADVANCE: usize = 25;
-const F_GOLD_CENTER: usize = 26;
-const F_BISHOP_CENTER: usize = 27;
-const F_BISHOP_VERTICAL: usize = 28;
-const F_ROOK_CENTER: usize = 29;
-const F_DRAGON_CENTER: usize = 30;
-const F_KING_DEEP: usize = 31;
-const F_KING_ADVANCED: usize = 32;
-const F_DEFENDER_PROXIMITY: usize = 33;
-const F_BIG_PROXIMITY: usize = 34;
-const F_SLIDER_ACTIVITY: usize = 35;
-const F_KING_SAFETY: usize = 36;
+/// PSTの駒種数（玉を含む）。
+const PST_TYPES: usize = 14;
+/// PSTのマス数（9段×左右対称化した5筋）。
+const PST_SQUARES: usize = 45;
+/// 持ち駒特徴量の開始添字。
+const F_HAND_PAWN: usize = PST_TYPES * PST_SQUARES;
+const F_HAND_LANCE: usize = F_HAND_PAWN + 1;
+const F_HAND_KNIGHT: usize = F_HAND_PAWN + 2;
+const F_HAND_SILVER: usize = F_HAND_PAWN + 3;
+const F_HAND_GOLD: usize = F_HAND_PAWN + 4;
+const F_HAND_BISHOP: usize = F_HAND_PAWN + 5;
+const F_HAND_ROOK: usize = F_HAND_PAWN + 6;
+/// 敵玉に近い守り駒へのボーナス（距離の線形）。
+const F_DEFENDER_PROXIMITY: usize = F_HAND_PAWN + 7;
+/// 敵玉に近い馬・龍へのボーナス（距離の線形）。
+const F_BIG_PROXIMITY: usize = F_HAND_PAWN + 8;
+/// 大駒の利き数。
+const F_SLIDER_ACTIVITY: usize = F_HAND_PAWN + 9;
+/// 玉の安全度（隣接する守り駒1枚あたり）。
+const F_KING_SAFETY: usize = F_HAND_PAWN + 10;
 
-/// 既定の重み。従来の手作業定数と一致する。
+/// 駒種をPSTの種別添字（0..14）に変換する。対象外は None。
+fn pst_type_index(piece_type: i8) -> Option<usize> {
+    match piece_type {
+        PAWN => Some(0),
+        LANCE => Some(1),
+        KNIGHT => Some(2),
+        SILVER => Some(3),
+        GOLD => Some(4),
+        BISHOP => Some(5),
+        ROOK => Some(6),
+        PPAWN => Some(7),
+        PLANCE => Some(8),
+        PKNIGHT => Some(9),
+        PSILVER => Some(10),
+        HORSE => Some(11),
+        DRAGON => Some(12),
+        KING => Some(13),
+        _ => None,
+    }
+}
+
+/// 既定の重み。PST部分は「駒種（歩・香・桂・銀・金・角・飛・と・
+/// 成香・成桂・成銀・馬・龍・玉）×段（1段目から9段目）×左右対称化
+/// した筋（1・9筋から5筋）」の順に並ぶ。初期値は従来評価と一致する。
 pub const DEFAULT_WEIGHTS: [i32; N_WEIGHTS] = [
-    100, 300, 320, 440, 490, 820, 880, // 盤上の駒価値 P L N S G B R
-    520, 520, 520, 520, 1050, 1150, // 成り駒 +P +L +N +S 馬 龍
-    110, 330, 350, 470, 520, 880, 950, // 持ち駒 P L N S G B R
-    9, 3, // 歩・香の前進
-    3, 2, // 桂の中央・前進
-    4, 2, // 銀の中央・前進
-    3, // 金系の中央
-    5, 2, // 角系の中央・縦位置
-    3, 4, // 飛・龍の中央
-    10, 30, // 玉の自陣深さ・敵陣側
-    3, 2, // 守り駒・大駒の敵玉への接近
-    4, // 大駒の利き数
-    22, // 玉の安全度（隣接する守り駒1枚あたり）
+    // 歩 PAWN
+    154, 154, 154, 154, 154,
+    145, 145, 145, 145, 145,
+    136, 136, 136, 136, 136,
+    127, 127, 127, 127, 127,
+    118, 118, 118, 118, 118,
+    109, 109, 109, 109, 109,
+    100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100,
+    // 香 LANCE
+    318, 318, 318, 318, 318,
+    315, 315, 315, 315, 315,
+    312, 312, 312, 312, 312,
+    309, 309, 309, 309, 309,
+    306, 306, 306, 306, 306,
+    303, 303, 303, 303, 303,
+    300, 300, 300, 300, 300,
+    300, 300, 300, 300, 300,
+    300, 300, 300, 300, 300,
+    // 桂 KNIGHT
+    330, 333, 336, 339, 342,
+    328, 331, 334, 337, 340,
+    326, 329, 332, 335, 338,
+    324, 327, 330, 333, 336,
+    322, 325, 328, 331, 334,
+    320, 323, 326, 329, 332,
+    320, 323, 326, 329, 332,
+    320, 323, 326, 329, 332,
+    320, 323, 326, 329, 332,
+    // 銀 SILVER
+    450, 454, 458, 462, 466,
+    448, 452, 456, 460, 464,
+    446, 450, 454, 458, 462,
+    444, 448, 452, 456, 460,
+    442, 446, 450, 454, 458,
+    440, 444, 448, 452, 456,
+    440, 444, 448, 452, 456,
+    440, 444, 448, 452, 456,
+    440, 444, 448, 452, 456,
+    // 金 GOLD
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    490, 493, 496, 499, 502,
+    // 角 BISHOP
+    820, 825, 830, 835, 840,
+    822, 827, 832, 837, 842,
+    824, 829, 834, 839, 844,
+    826, 831, 836, 841, 846,
+    828, 833, 838, 843, 848,
+    826, 831, 836, 841, 846,
+    824, 829, 834, 839, 844,
+    822, 827, 832, 837, 842,
+    820, 825, 830, 835, 840,
+    // 飛 ROOK
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    880, 883, 886, 889, 892,
+    // と PPAWN
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    // 成香 PLANCE
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    // 成桂 PKNIGHT
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    // 成銀 PSILVER
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    520, 523, 526, 529, 532,
+    // 馬 HORSE
+    1050, 1055, 1060, 1065, 1070,
+    1052, 1057, 1062, 1067, 1072,
+    1054, 1059, 1064, 1069, 1074,
+    1056, 1061, 1066, 1071, 1076,
+    1058, 1063, 1068, 1073, 1078,
+    1056, 1061, 1066, 1071, 1076,
+    1054, 1059, 1064, 1069, 1074,
+    1052, 1057, 1062, 1067, 1072,
+    1050, 1055, 1060, 1065, 1070,
+    // 龍 DRAGON
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    1150, 1154, 1158, 1162, 1166,
+    // 玉 KING
+    -120, -120, -120, -120, -120,
+    -90, -90, -90, -90, -90,
+    -60, -60, -60, -60, -60,
+    -30, -30, -30, -30, -30,
+    0, 0, 0, 0, 0,
+    10, 10, 10, 10, 10,
+    20, 20, 20, 20, 20,
+    30, 30, 30, 30, 30,
+    40, 40, 40, 40, 40,
+    // 持ち駒 P L N S G B R
+    110, 330, 350, 470, 520, 880, 950,
+    // 守り駒接近, 大駒接近, 大駒の利き, 玉の安全度
+    3, 2, 4, 22,
 ];
 
-/// 駒種ごとの盤上の価値（Python版 PIECE_VALUES と同じ、駒種の値で引く）。
+/// 駒種ごとの盤上の基本価値（Python版 PIECE_VALUES と同じ）。
+/// SEEや探索の目安に使う値であり、評価のPSTとは独立に定義する。
 pub fn piece_value(piece_type: i8) -> i32 {
     match piece_type {
-        PAWN => DEFAULT_WEIGHTS[F_PAWN],
-        LANCE => DEFAULT_WEIGHTS[F_LANCE],
-        KNIGHT => DEFAULT_WEIGHTS[F_KNIGHT],
-        SILVER => DEFAULT_WEIGHTS[F_SILVER],
-        GOLD => DEFAULT_WEIGHTS[F_GOLD],
-        BISHOP => DEFAULT_WEIGHTS[F_BISHOP],
-        ROOK => DEFAULT_WEIGHTS[F_ROOK],
+        PAWN => 100,
+        LANCE => 300,
+        KNIGHT => 320,
+        SILVER => 440,
+        GOLD => 490,
+        BISHOP => 820,
+        ROOK => 880,
         KING => 0,
-        PPAWN => DEFAULT_WEIGHTS[F_PPAWN],
-        PLANCE => DEFAULT_WEIGHTS[F_PLANCE],
-        PKNIGHT => DEFAULT_WEIGHTS[F_PKNIGHT],
-        PSILVER => DEFAULT_WEIGHTS[F_PSILVER],
-        HORSE => DEFAULT_WEIGHTS[F_HORSE],
-        DRAGON => DEFAULT_WEIGHTS[F_DRAGON],
+        PPAWN => 520,
+        PLANCE => 520,
+        PKNIGHT => 520,
+        PSILVER => 520,
+        HORSE => 1050,
+        DRAGON => 1150,
         _ => 0,
     }
 }
@@ -162,71 +305,17 @@ pub fn extract_features(board: &Board) -> [i32; N_WEIGHTS] {
         let y = (sq / 9) as i32;
         let xx = if color == SENTE { x } else { 8 - x };
         let yy = if color == SENTE { y } else { 8 - y };
-        let center_file = 4 - (xx - 4).abs();
+        // PSTは左右対称を仮定し、筋は min(xx, 8-xx) に畳む。
+        let cx = xx.min(8 - xx);
+        if let Some(t) = pst_type_index(piece_type) {
+            f[t * PST_SQUARES + (yy * 5 + cx) as usize] += sign;
+        }
         match piece_type {
-            PAWN => {
-                f[F_PAWN] += sign;
-                f[F_PAWN_ADVANCE] += sign * (6 - yy).max(0);
-            }
-            LANCE => {
-                f[F_LANCE] += sign;
-                f[F_LANCE_ADVANCE] += sign * (6 - yy).max(0);
-            }
-            KNIGHT => {
-                f[F_KNIGHT] += sign;
-                f[F_KNIGHT_CENTER] += sign * center_file;
-                f[F_KNIGHT_ADVANCE] += sign * (5 - yy).max(0);
-            }
-            SILVER => {
-                f[F_SILVER] += sign;
-                f[F_SILVER_CENTER] += sign * center_file;
-                f[F_SILVER_ADVANCE] += sign * (5 - yy).max(0);
-            }
-            GOLD => {
-                f[F_GOLD] += sign;
-                f[F_GOLD_CENTER] += sign * center_file;
-            }
-            PPAWN => {
-                f[F_PPAWN] += sign;
-                f[F_GOLD_CENTER] += sign * center_file;
-            }
-            PLANCE => {
-                f[F_PLANCE] += sign;
-                f[F_GOLD_CENTER] += sign * center_file;
-            }
-            PKNIGHT => {
-                f[F_PKNIGHT] += sign;
-                f[F_GOLD_CENTER] += sign * center_file;
-            }
-            PSILVER => {
-                f[F_PSILVER] += sign;
-                f[F_GOLD_CENTER] += sign * center_file;
-            }
-            BISHOP => {
-                f[F_BISHOP] += sign;
-                f[F_BISHOP_CENTER] += sign * center_file;
-                f[F_BISHOP_VERTICAL] += sign * (4 - (yy - 4).abs());
+            BISHOP | HORSE => {
                 f[F_SLIDER_ACTIVITY] += sign * slider_activity(board, x, y, &BISHOP_DIRS);
             }
-            HORSE => {
-                f[F_HORSE] += sign;
-                f[F_BISHOP_CENTER] += sign * center_file;
-                f[F_BISHOP_VERTICAL] += sign * (4 - (yy - 4).abs());
-                f[F_SLIDER_ACTIVITY] += sign * slider_activity(board, x, y, &BISHOP_DIRS);
-            }
-            ROOK => {
-                f[F_ROOK] += sign;
-                f[F_ROOK_CENTER] += sign * center_file;
+            ROOK | DRAGON => {
                 f[F_SLIDER_ACTIVITY] += sign * slider_activity(board, x, y, &ROOK_DIRS);
-            }
-            DRAGON => {
-                f[F_DRAGON] += sign;
-                f[F_DRAGON_CENTER] += sign * center_file;
-                f[F_SLIDER_ACTIVITY] += sign * slider_activity(board, x, y, &ROOK_DIRS);
-            }
-            KING => {
-                f[F_KING_DEEP] += sign * (yy - 4).max(0);
-                f[F_KING_ADVANCED] += sign * (yy - 4).min(0);
             }
             _ => {}
         }
@@ -381,5 +470,15 @@ mod tests {
             evaluate(&Board::from_sfen("4k4/9/9/9/9/9/4S4/9/4K4 b - 1")),
             456
         );
+    }
+
+    // why: PSTは同じ駒でもマスによって異なる値を持つ。歩の段だけが
+    // 違う2局面で評価が変わることで、マスを区別できているか確認する。
+    #[test]
+    fn pst_distinguishes_squares() {
+        let a = evaluate(&Board::from_sfen("4k4/9/9/9/4P4/9/9/9/4K4 b - 1"));
+        let b = evaluate(&Board::from_sfen("4k4/9/9/4P4/9/9/9/9/4K4 b - 1"));
+        assert_eq!(a, 118);
+        assert_eq!(b, 127);
     }
 }
