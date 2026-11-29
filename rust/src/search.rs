@@ -57,6 +57,84 @@ pub enum Evaluator {
     Nnue(InferenceNet),
 }
 
+/// 探索の構成（Difficulty の段階ごとに切り替わる設定一式）。
+///
+/// 段階ごとに異なる調整は、すべてこの構造体の項目として持つ。
+/// 新しい種類の差分が必要になったら項目をここへ追加し、BASE には
+/// 「その仕組みがない」側の値を入れる。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SearchConfig {
+    /// ヌルムーブ剪定を使うか。
+    pub use_nmp: bool,
+    /// LMR（後期手削減）を使うか。
+    pub use_lmr: bool,
+    /// 取る手の並び替えにSEEを使うか。偽の場合はMVV-LVAで並べる。
+    pub use_see_ordering: bool,
+    /// SEEが負の取る手をキラー手・静かな手より後ろに回すか。
+    pub demote_losing_captures: bool,
+}
+
+impl SearchConfig {
+    /// 最も弱い段階（初期構成）の設定。
+    const BASE: SearchConfig = SearchConfig {
+        use_nmp: false,
+        use_lmr: false,
+        use_see_ordering: false,
+        demote_losing_captures: false,
+    };
+}
+
+/// Difficulty の段階定義。添字+1がレベル（Lv1〜）に対応する。
+/// 段階の定義はこの表が唯一の置き場所で、USI の選択肢もここから
+/// 生成する。
+///
+/// 段階はこのエンジンが強くなってきた歴史に1つずつ対応する。
+/// 方針: 新しい最強構成を採用したら、既存の行は変更せず、末尾に
+/// 1行追加して次のレベルにする。行は BASE からの上書きで書くため、
+/// その段階で何が加わったかが行から読み取れる。
+pub static DIFFICULTY_LEVELS: &[SearchConfig] = &[
+    // Lv1: 初期構成（並び替えはMVV-LVA、剪定なし）
+    SearchConfig::BASE,
+    // Lv2: ヌルムーブ剪定を追加
+    SearchConfig {
+        use_nmp: true,
+        ..SearchConfig::BASE
+    },
+    // Lv3: LMR（後期手削減）を追加
+    SearchConfig {
+        use_nmp: true,
+        use_lmr: true,
+        ..SearchConfig::BASE
+    },
+    // Lv4: 取る手の並び替えにSEEを導入
+    SearchConfig {
+        use_nmp: true,
+        use_lmr: true,
+        use_see_ordering: true,
+        ..SearchConfig::BASE
+    },
+    // Lv5: SEEが負の取る手の格下げを追加（現在の最強構成）
+    SearchConfig {
+        use_nmp: true,
+        use_lmr: true,
+        use_see_ordering: true,
+        demote_losing_captures: true,
+        ..SearchConfig::BASE
+    },
+];
+
+/// 段階の総数（= 現在の最強のレベル）。
+pub fn difficulty_count() -> i32 {
+    DIFFICULTY_LEVELS.len() as i32
+}
+
+/// レベルに対応する探索の構成を返す。
+/// 範囲外のレベルは最も近い段階に丸める。
+pub fn difficulty_config(level: i32) -> SearchConfig {
+    let idx = (level.clamp(1, difficulty_count()) - 1) as usize;
+    DIFFICULTY_LEVELS[idx]
+}
+
 /// 探索器。局面を渡して最善手と評価値を得る。
 pub struct Searcher {
     tt: Vec<TTEntry>,
@@ -69,14 +147,8 @@ pub struct Searcher {
     evaluator: Evaluator,
     /// NNUE用アキュムレータのスタック。探索の深さに対応する。
     acc_stack: Vec<[f32; L1 * 2]>,
-    /// ヌルムーブ剪定を使うか。Difficulty の段階で切り替える。
-    pub use_nmp: bool,
-    /// LMR（後期手削減）を使うか。Difficulty の段階で切り替える。
-    pub use_lmr: bool,
-    /// 取る手の並び替えにSEEを使うか。偽の場合はMVV-LVAで並べる。
-    pub use_see_ordering: bool,
-    /// SEEが負の取る手をキラー手・静かな手より後ろに回すか。
-    pub demote_losing_captures: bool,
+    /// 探索の構成（Difficulty の段階で切り替わる）。
+    pub config: SearchConfig,
 }
 
 impl Default for Searcher {
@@ -91,10 +163,7 @@ impl Default for Searcher {
             node_limit: None,
             evaluator: Evaluator::Handcrafted,
             acc_stack: Vec::new(),
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
+            config: difficulty_config(difficulty_count()),
         }
     }
 }
@@ -107,19 +176,10 @@ impl Searcher {
 
     /// 強さの段階（USIオプション Difficulty）を適用する。
     ///
-    /// 段階はこのエンジンが強くなってきた歴史に1つずつ対応する。
-    /// 1: 初期構成（並び替えはMVV-LVA、剪定なし）
-    /// 2: ヌルムーブ剪定を追加
-    /// 3: LMR（後期手削減）を追加
-    /// 4: 取る手の並び替えにSEEを導入
-    /// 5: SEEが負の取る手の格下げを追加（現在の最強構成）
-    /// 範囲外の値は最も近い段階に丸める。
+    /// 段階と構成の対応は DIFFICULTY_LEVELS が持ち、ここでは
+    /// 対応する構成を引いて差し替えるだけにする。
     pub fn apply_difficulty(&mut self, level: i32) {
-        let level = level.clamp(1, 5);
-        self.use_nmp = level >= 2;
-        self.use_lmr = level >= 3;
-        self.use_see_ordering = level >= 4;
-        self.demote_losing_captures = level >= 5;
+        self.config = difficulty_config(level);
     }
 
     /// 局面を先手視点で評価する（設定された評価関数による）。
@@ -388,7 +448,7 @@ impl Searcher {
         // ヌルムーブ剪定: 手番を渡してもβ以上なら、この局面は十分良い
         // とみなして枝を切る。王手回避が絡む局面と詰み間際は対象外。
         if allow_null
-            && self.use_nmp
+            && self.config.use_nmp
             && !in_check_now
             && ply > 0
             && depth >= 3
@@ -420,7 +480,7 @@ impl Searcher {
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
             // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
             // 取る手・成る手・打つ手・王手回避局面は削減しない。
-            let reduce = self.use_lmr
+            let reduce = self.config.use_lmr
                 && !first
                 && depth >= 3
                 && move_count > 3
@@ -624,7 +684,7 @@ impl Searcher {
                     score += 100_000_000;
                 }
                 if !move_is_drop(m) && board.squares[move_to_sq(m)] != 0 {
-                    if self.use_see_ordering {
+                    if self.config.use_see_ordering {
                         // 取る手はSEE（そのマスでの交換の純損益）で並べる。
                         // MVV-LVAでは分からない「守られている駒を取る
                         // 損な手」を後ろに回せる。SEEが負の手は交換で損を
@@ -633,7 +693,7 @@ impl Searcher {
                         let s = see(board, m) as i64;
                         if s >= 0 {
                             score += 10_000_000 + s * 16;
-                        } else if self.demote_losing_captures {
+                        } else if self.config.demote_losing_captures {
                             score += s * 16;
                         } else {
                             score += 10_000_000 + s * 16;
@@ -768,27 +828,38 @@ mod tests {
     #[test]
     fn difficulty_default_is_strongest() {
         let s = Searcher::default();
-        assert!(s.use_nmp);
-        assert!(s.use_lmr);
-        assert!(s.use_see_ordering);
-        assert!(s.demote_losing_captures);
+        assert_eq!(s.config, difficulty_config(difficulty_count()));
+        assert!(s.config.use_nmp);
+        assert!(s.config.use_lmr);
+        assert!(s.config.use_see_ordering);
+        assert!(s.config.demote_losing_captures);
     }
 
     // why: 各段階が「NMP追加→LMR追加→SEE追加→負SEE格下げ追加」という
     // 強化の歴史と1つずつ対応することを固定し、段階の取り違えを防ぐ。
     #[test]
     fn difficulty_levels_match_history() {
-        let mut s = Searcher::default();
-        s.apply_difficulty(1);
-        assert!(!s.use_nmp && !s.use_lmr && !s.use_see_ordering && !s.demote_losing_captures);
-        s.apply_difficulty(2);
-        assert!(s.use_nmp && !s.use_lmr && !s.use_see_ordering && !s.demote_losing_captures);
-        s.apply_difficulty(3);
-        assert!(s.use_nmp && s.use_lmr && !s.use_see_ordering && !s.demote_losing_captures);
-        s.apply_difficulty(4);
-        assert!(s.use_nmp && s.use_lmr && s.use_see_ordering && !s.demote_losing_captures);
-        s.apply_difficulty(5);
-        assert!(s.use_nmp && s.use_lmr && s.use_see_ordering && s.demote_losing_captures);
+        let lv1 = difficulty_config(1);
+        assert!(!lv1.use_nmp && !lv1.use_lmr && !lv1.use_see_ordering && !lv1.demote_losing_captures);
+        let lv2 = difficulty_config(2);
+        assert!(lv2.use_nmp && !lv2.use_lmr && !lv2.use_see_ordering && !lv2.demote_losing_captures);
+        let lv3 = difficulty_config(3);
+        assert!(lv3.use_nmp && lv3.use_lmr && !lv3.use_see_ordering && !lv3.demote_losing_captures);
+        let lv4 = difficulty_config(4);
+        assert!(lv4.use_nmp && lv4.use_lmr && lv4.use_see_ordering && !lv4.demote_losing_captures);
+        let lv5 = difficulty_config(5);
+        assert!(lv5.use_nmp && lv5.use_lmr && lv5.use_see_ordering && lv5.demote_losing_captures);
+    }
+
+    // why: 段階表に行を追加しても、範囲外のレベル指定が端の段階へ
+    // 丸められる保証が崩れないようにするため。
+    #[test]
+    fn difficulty_level_is_clamped() {
+        assert_eq!(difficulty_config(0), difficulty_config(1));
+        assert_eq!(
+            difficulty_config(99),
+            difficulty_config(difficulty_count())
+        );
     }
 
     // why: 1手詰みを見つけられることは、探索と手生成が連携して

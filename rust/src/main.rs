@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 
 use shogi_ai_rs::board::{self, move_to_usi, Board, STARTPOS_SFEN};
 use shogi_ai_rs::nnue::{InferenceNet, Network};
-use shogi_ai_rs::search::{Evaluator, Searcher};
+use shogi_ai_rs::search::{difficulty_count, Evaluator, Searcher};
 use shogi_ai_rs::{book, evaluate};
 
 const DEFAULT_DEPTH: i32 = 30;
@@ -37,7 +37,7 @@ fn find_nnue_weights() -> Option<String> {
 struct Engine {
     board: Board,
     searcher: Searcher,
-    /// 現在の Difficulty の段階（1〜5）。
+    /// 現在の Difficulty の段階（1〜段階表の行数）。
     ///
     /// usinewgame で探索器を作り直しても段階が戻らないよう、
     /// 探索器とは別に保持して再適用する。
@@ -61,7 +61,7 @@ impl Engine {
         Engine {
             board: Board::from_sfen(STARTPOS_SFEN),
             searcher,
-            difficulty: 5,
+            difficulty: difficulty_count(),
         }
     }
 
@@ -79,7 +79,7 @@ impl Engine {
                 .strip_prefix("Lv")
                 .and_then(|n| n.parse::<i32>().ok())
             {
-                self.difficulty = level.clamp(1, 5);
+                self.difficulty = level.clamp(1, difficulty_count());
                 self.searcher.apply_difficulty(self.difficulty);
             }
         }
@@ -186,9 +186,16 @@ fn main() {
             "usi" => {
                 writeln!(out, "id name shogi-ai-rs").unwrap();
                 writeln!(out, "id author Muse").unwrap();
+                // 選択肢は段階表（DIFFICULTY_LEVELS）から生成する。
+                // 段階が増えても、この行は変更しなくてよい。
+                let vars: Vec<String> = (1..=difficulty_count())
+                    .map(|lv| format!("Lv{}", lv))
+                    .collect();
                 writeln!(
                     out,
-                    "option name Difficulty type combo default Lv5 var Lv1 var Lv2 var Lv3 var Lv4 var Lv5"
+                    "option name Difficulty type combo default Lv{} var {}",
+                    difficulty_count(),
+                    vars.join(" var ")
                 )
                 .unwrap();
                 writeln!(out, "usiok").unwrap();
