@@ -6,8 +6,9 @@
 use std::time::{Duration, Instant};
 
 use crate::board::{
-    demote_to, hand_index, move_drop_type, move_from_sq, move_is_drop,
-    move_is_promotion, move_to_sq, promote_to, Board, KING, SENTE,
+    attackers_to, demote_to, hand_index, move_drop_type, move_from_sq,
+    move_is_drop, move_is_promotion, move_to_sq, promote_to, Board, KING,
+    SENTE,
 };
 use crate::evaluate::{evaluate, piece_value};
 use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, L1};
@@ -589,14 +590,11 @@ impl Searcher {
                 if tt_move == Some(m) {
                     score += 100_000_000;
                 }
-                if !move_is_drop(m) {
-                    let victim = board.squares[move_to_sq(m)];
-                    if victim != 0 {
-                        let attacker = board.squares[move_from_sq(m) as usize];
-                        score += 10_000_000
-                            + piece_value(victim.abs()) as i64 * 16
-                            - piece_value(attacker.abs()) as i64;
-                    }
+                if !move_is_drop(m) && board.squares[move_to_sq(m)] != 0 {
+                    // 取る手はSEE（そのマスでの交換の純損益）で並べる。
+                    // MVV-LVAでは分からない「守られている駒を取る
+                    // 損な手」を後ろに回せる。
+                    score += 10_000_000 + see(board, m) as i64 * 16;
                 }
                 if m == killers[0] {
                     score += 1_000_000;
@@ -644,6 +642,68 @@ fn tt_probe_value(value: i32, ply: i32) -> i32 {
 
 fn is_capture(board: &Board, m: u16) -> bool {
     !move_is_drop(m) && board.squares[move_to_sq(m)] != 0
+}
+
+/// SEE（静的交換評価）で使う駒の価値。玉は取られ得ないため、
+/// どの駒よりも大きい値にして「最後に取り返す駒」として扱う。
+fn see_value(piece_type: i8) -> i32 {
+    if piece_type == KING {
+        100_000
+    } else {
+        piece_value(piece_type)
+    }
+}
+
+/// 静的交換評価（SEE）: 取る手 m について、対象マスでの駒交換を
+/// 両者が最も安い駒から取り合う前提で最後まで計算し、手番側から
+/// 見た純損益を返す。打ち手と取らない手については 0 を返す。
+///
+/// 駒を取る側は成れる場合は成ったものとして評価し、取り返す側の
+/// 成りは考慮しない近似とする。各側には交換を途中でやめる選択肢が
+/// あるため、得られた利得列を後方へ畳み込んで評価する。
+fn see(board: &Board, m: u16) -> i32 {
+    if move_is_drop(m) {
+        return 0;
+    }
+    let to = move_to_sq(m);
+    let victim = board.squares[to];
+    if victim == 0 {
+        return 0;
+    }
+    let mut squares = board.squares;
+    let from = move_from_sq(m) as usize;
+    let attacker = squares[from];
+    let attacker_after = if move_is_promotion(m) {
+        attacker.signum() * promote_to(attacker.abs())
+    } else {
+        attacker
+    };
+    squares[from] = 0;
+    squares[to] = attacker_after;
+    let mut gain: Vec<i32> = vec![see_value(victim.abs())];
+    let mut on_square = see_value(attacker_after.abs());
+    let mut side = -board.turn;
+    loop {
+        let attackers = attackers_to(&squares, to, side);
+        if attackers.is_empty() {
+            break;
+        }
+        let (sq_from, ty) = *attackers
+            .iter()
+            .min_by_key(|(_, t)| see_value(*t))
+            .unwrap();
+        gain.push(on_square - *gain.last().unwrap());
+        on_square = see_value(ty);
+        squares[sq_from] = 0;
+        squares[to] = side * ty;
+        side = -side;
+    }
+    let mut d = gain.len() - 1;
+    while d > 0 {
+        gain[d - 1] = -(-gain[d - 1]).max(gain[d]);
+        d -= 1;
+    }
+    gain[0]
 }
 
 #[cfg(test)]
@@ -698,6 +758,38 @@ mod tests {
     // why: 取る手の判定は並び替えと剪定の前提であり、打ち手は
     // 取る手ではなく、空きマスへの移動も取らないことを確認する。
     #[test]
+    // why: SEEの基本形として、守られていない飛車を歩で取る手が
+    // 飛車の価値そのままの得になることを固定する。
+    #[test]
+    fn see_wins_undefended_rook() {
+        let board = Board::from_sfen("4k4/9/9/4r4/4P4/9/9/9/4K4 b - 1");
+        assert_eq!(see(&board, board.parse_usi_move("5e5d")), 880);
+    }
+
+    // why: 守られた駒を取る手では、取り返しで失う駒の分だけ
+    // SEEが目減りすることを固定する。
+    #[test]
+    fn see_discounts_defended_rook() {
+        let board = Board::from_sfen("4k4/9/4g4/4r4/4P4/9/9/9/4K4 b - 1");
+        assert_eq!(see(&board, board.parse_usi_move("5e5d")), 780);
+    }
+
+    // why: 損な取る手（歩を取って飛車で取り返される）が負の値に
+    // なることを固定する。順序付けと剪定の判断はこの符号に依存する。
+    #[test]
+    fn see_losing_capture_is_negative() {
+        let board = Board::from_sfen("k3r4/9/9/4p4/9/9/9/4R4/4K4 b - 1");
+        assert_eq!(see(&board, board.parse_usi_move("5h5d")), -780);
+    }
+
+    // why: 背後の飛車が取り返しに参加するX線の交換では、損に
+    // 見える取りが最終的に歩1枚の得になることを固定する。
+    #[test]
+    fn see_xray_recapture() {
+        let board = Board::from_sfen("k3r4/9/9/4p4/9/9/4R4/4R4/8K b - 1");
+        assert_eq!(see(&board, board.parse_usi_move("5g5d")), 100);
+    }
+
     fn is_capture_classification() {
         let board = Board::from_sfen("4k4/9/9/4p4/4G4/9/9/9/4K4 b - 1");
         assert!(is_capture(&board, board.parse_usi_move("5e5d")));
