@@ -28,7 +28,9 @@ fn extract_number(line: &str, key: &str) -> Option<f64> {
     let start = line.find(&pattern)? + pattern.len();
     let rest = line[start..].trim_start();
     let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.' || c == 'e' || c == 'E' || c == '+'))
+        .find(|c: char| {
+            !(c.is_ascii_digit() || c == '-' || c == '.' || c == 'e' || c == 'E' || c == '+')
+        })
         .unwrap_or(rest.len());
     rest[..end].trim().parse().ok()
 }
@@ -118,11 +120,7 @@ fn main() {
         .filter(|(i, _)| i % 10 != 0)
         .map(|(_, s)| s.clone())
         .collect();
-    println!(
-        "samples: train {} holdout {}",
-        train.len(),
-        holdout.len()
-    );
+    println!("samples: train {} holdout {}", train.len(), holdout.len());
 
     let w0: [f64; N_WEIGHTS] = DEFAULT_WEIGHTS.map(|v| v as f64);
     let mut w = w0;

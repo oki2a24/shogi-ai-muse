@@ -63,10 +63,7 @@ pub fn piece_feature(perspective: i8, king_sq: usize, sq: usize, piece: i8) -> u
 pub fn hand_feature(perspective: i8, is_enemy: bool, order: usize, count: usize) -> usize {
     let base = if perspective == SENTE { 0 } else { INPUT_HALF };
     let bucket = count.min(HAND_CAPS[order]) - 1;
-    base + BOARD_FEATURES
-        + if is_enemy { 16 } else { 0 }
-        + HAND_OFFSETS[order]
-        + bucket
+    base + BOARD_FEATURES + if is_enemy { 16 } else { 0 } + HAND_OFFSETS[order] + bucket
 }
 
 /// 駒種（符号付き）から HAND_TYPES 内の位置を返す。持ち駒にならない
@@ -255,7 +252,16 @@ impl Network {
         for k in 0..HIDDEN {
             out += self.w4[k] * h2[k];
         }
-        (out, Cache { acc, h1_pre, h1, h2_pre, h2 })
+        (
+            out,
+            Cache {
+                acc,
+                h1_pre,
+                h1,
+                h2_pre,
+                h2,
+            },
+        )
     }
 
     /// サンプル集合に対する平均二乗誤差（尺度400で正規化）を返す。
@@ -289,8 +295,7 @@ impl Network {
     /// 一度に重みを壊して活性化を死なせることを防ぐ。
     fn train_sample(&mut self, features: &[u32], target: f64, lr: f64) {
         let (out, cache) = self.forward_cache(features);
-        let g = (2.0 * (out - target) / (SCORE_SCALE * SCORE_SCALE))
-            .clamp(-GRAD_CLIP, GRAD_CLIP);
+        let g = (2.0 * (out - target) / (SCORE_SCALE * SCORE_SCALE)).clamp(-GRAD_CLIP, GRAD_CLIP);
         let mut d2 = [0.0; HIDDEN];
         for j in 0..HIDDEN {
             if cache.h2_pre[j] > 0.0 {
@@ -385,14 +390,11 @@ impl Network {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let json = Json::parse(&text)?;
         let get = |key: &str| -> Result<&Json, String> {
-            json.get(key).ok_or_else(|| format!("キーがありません: {key}"))
+            json.get(key)
+                .ok_or_else(|| format!("キーがありません: {key}"))
         };
-        let matrix = |key: &str| -> Result<Vec<Vec<f64>>, String> {
-            get(key)?.as_matrix()
-        };
-        let vector = |key: &str| -> Result<Vec<f64>, String> {
-            get(key)?.as_vector()
-        };
+        let matrix = |key: &str| -> Result<Vec<Vec<f64>>, String> { get(key)?.as_matrix() };
+        let vector = |key: &str| -> Result<Vec<f64>, String> { get(key)?.as_vector() };
         let w1_raw = matrix("w1")?;
         if w1_raw.len() != INPUT_DIM || w1_raw.iter().any(|r| r.len() != L1) {
             return Err("w1の形状が想定と違います".to_string());
@@ -447,7 +449,16 @@ impl Network {
         let mut w4 = [0.0; HIDDEN];
         w4.copy_from_slice(&w4_vec);
         let b4 = get("b4")?.as_number()?;
-        Ok(Network { w1, b1, w2, b2, w3, b3, w4, b4 })
+        Ok(Network {
+            w1,
+            b1,
+            w2,
+            b2,
+            w3,
+            b3,
+            w4,
+            b4,
+        })
     }
 }
 
@@ -794,9 +805,8 @@ mod tests {
         // why: 学習が機能していれば、単純な目標（初期局面=0、
         // 飛車落ち局面=大）への誤差は数エポックで下がるはずである。
         let sente = Board::from_sfen(STARTPOS_SFEN);
-        let handicap = Board::from_sfen(
-            "lnsgkgsnl/7b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
-        );
+        let handicap =
+            Board::from_sfen("lnsgkgsnl/7b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1");
         let samples = vec![
             (extract_features(&sente), 0.0),
             (extract_features(&handicap), 900.0),

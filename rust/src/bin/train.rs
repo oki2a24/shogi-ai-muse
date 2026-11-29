@@ -140,8 +140,7 @@ fn main() {
         samples.extend(load_samples(path, raw_score));
     }
     shuffle(&mut samples, &mut rng);
-    let holdout: Vec<(Vec<u32>, f64)> =
-        samples.iter().step_by(10).cloned().collect();
+    let holdout: Vec<(Vec<u32>, f64)> = samples.iter().step_by(10).cloned().collect();
     let mut train: Vec<(Vec<u32>, f64)> = samples
         .iter()
         .enumerate()

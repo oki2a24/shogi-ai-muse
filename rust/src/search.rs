@@ -8,9 +8,8 @@
 use std::time::{Duration, Instant};
 
 use crate::board::{
-    attackers_to, demote_to, hand_index, move_drop_type, move_from_sq,
-    move_is_drop, move_is_promotion, move_to_sq, promote_to, Board, KING,
-    SENTE,
+    attackers_to, demote_to, hand_index, move_drop_type, move_from_sq, move_is_drop,
+    move_is_promotion, move_to_sq, promote_to, Board, KING, SENTE,
 };
 use crate::evaluate::{evaluate, piece_value};
 use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, L1};
@@ -230,7 +229,11 @@ impl Searcher {
                 let f = piece_feature(perspective, king_sq, to, captured);
                 net.acc_add(&mut acc, f, -1.0);
                 let demoted = demote_to(captured.abs());
-                let base = if demoted != 0 { demoted } else { captured.abs() };
+                let base = if demoted != 0 {
+                    demoted
+                } else {
+                    captured.abs()
+                };
                 if let Some(order) = hand_order(base) {
                     let is_enemy = color != perspective;
                     let pre = board.hands[if color == SENTE { 0 } else { 1 }]
@@ -307,8 +310,7 @@ impl Searcher {
     ) -> (Option<u16>, i32) {
         self.nodes = 0;
         self.killers.clear();
-        self.deadline = time_limit
-            .map(|sec| Instant::now() + Duration::from_secs_f64(sec));
+        self.deadline = time_limit.map(|sec| Instant::now() + Duration::from_secs_f64(sec));
         self.node_limit = node_limit;
         let legal = board.legal_moves();
         if legal.is_empty() {
@@ -379,10 +381,9 @@ impl Searcher {
                     .map(|s| -s)
             } else {
                 match self.negamax(board, depth - 1, -alpha - 1, -alpha, 1, true) {
-                    Ok(s) if -s > alpha => {
-                        self.negamax(board, depth - 1, -INF, -alpha, 1, true)
-                            .map(|s| -s)
-                    }
+                    Ok(s) if -s > alpha => self
+                        .negamax(board, depth - 1, -INF, -alpha, 1, true)
+                        .map(|s| -s),
                     other => other.map(|s| -s),
                 }
             };
@@ -496,20 +497,12 @@ impl Searcher {
             } else if reduce {
                 match self.negamax(board, depth - 2, -alpha - 1, -alpha, ply + 1, true) {
                     Ok(s) if -s > alpha => {
-                        match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true)
-                        {
+                        match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true) {
                             Ok(s2) => {
                                 let s2 = -s2;
                                 if alpha < s2 && s2 < beta {
-                                    self.negamax(
-                                        board,
-                                        depth - 1,
-                                        -beta,
-                                        -alpha,
-                                        ply + 1,
-                                        true,
-                                    )
-                                    .map(|s3| -s3)
+                                    self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
+                                        .map(|s3| -s3)
                                 } else {
                                     Ok(s2)
                                 }
@@ -615,9 +608,7 @@ impl Searcher {
         board.pseudo_legal_moves(color, &mut pseudo);
         let captures: Vec<u16> = pseudo
             .into_iter()
-            .filter(|&m| {
-                !move_is_drop(m) && board.squares[move_to_sq(m)] != 0
-            })
+            .filter(|&m| !move_is_drop(m) && board.squares[move_to_sq(m)] != 0)
             .collect();
         for m in self.ordered_moves(board, captures, None, ply) {
             if !move_is_promotion(m) {
@@ -703,8 +694,7 @@ impl Searcher {
                         // 高く、取る側の駒が安い手ほど前に置く。
                         let victim = board.squares[move_to_sq(m)];
                         let attacker = board.squares[move_from_sq(m) as usize];
-                        score += 10_000_000
-                            + piece_value(victim.abs()) as i64 * 16
+                        score += 10_000_000 + piece_value(victim.abs()) as i64 * 16
                             - piece_value(attacker.abs()) as i64;
                     }
                 }
@@ -800,10 +790,7 @@ fn see(board: &Board, m: u16) -> i32 {
         if attackers.is_empty() {
             break;
         }
-        let (sq_from, ty) = *attackers
-            .iter()
-            .min_by_key(|(_, t)| see_value(*t))
-            .unwrap();
+        let (sq_from, ty) = *attackers.iter().min_by_key(|(_, t)| see_value(*t)).unwrap();
         gain.push(on_square - *gain.last().unwrap());
         on_square = see_value(ty);
         squares[sq_from] = 0;
@@ -840,9 +827,13 @@ mod tests {
     #[test]
     fn difficulty_levels_match_history() {
         let lv1 = difficulty_config(1);
-        assert!(!lv1.use_nmp && !lv1.use_lmr && !lv1.use_see_ordering && !lv1.demote_losing_captures);
+        assert!(
+            !lv1.use_nmp && !lv1.use_lmr && !lv1.use_see_ordering && !lv1.demote_losing_captures
+        );
         let lv2 = difficulty_config(2);
-        assert!(lv2.use_nmp && !lv2.use_lmr && !lv2.use_see_ordering && !lv2.demote_losing_captures);
+        assert!(
+            lv2.use_nmp && !lv2.use_lmr && !lv2.use_see_ordering && !lv2.demote_losing_captures
+        );
         let lv3 = difficulty_config(3);
         assert!(lv3.use_nmp && lv3.use_lmr && !lv3.use_see_ordering && !lv3.demote_losing_captures);
         let lv4 = difficulty_config(4);
@@ -856,10 +847,7 @@ mod tests {
     #[test]
     fn difficulty_level_is_clamped() {
         assert_eq!(difficulty_config(0), difficulty_config(1));
-        assert_eq!(
-            difficulty_config(99),
-            difficulty_config(difficulty_count())
-        );
+        assert_eq!(difficulty_config(99), difficulty_config(difficulty_count()));
     }
 
     // why: apply_difficulty は USI の Difficulty 指定を探索器へ
@@ -920,10 +908,7 @@ mod tests {
             .collect();
         assert_eq!(moves.len(), 3);
         let pos = |ordered: &[u16], usi: &str| {
-            ordered
-                .iter()
-                .position(|m| move_to_usi(*m) == usi)
-                .unwrap()
+            ordered.iter().position(|m| move_to_usi(*m) == usi).unwrap()
         };
         // Lv5（既定）: 得な取る手が先頭、損な取る手は静かな手より後ろ
         let s = Searcher::default();
@@ -960,12 +945,7 @@ mod tests {
         s.record_killer(0, killer2);
         s.record_killer(0, killer1);
         s.history[hist as usize] = 5000;
-        let ordered = s.ordered_moves(
-            &board,
-            vec![plain, hist, promo, killer2, killer1],
-            None,
-            0,
-        );
+        let ordered = s.ordered_moves(&board, vec![plain, hist, promo, killer2, killer1], None, 0);
         assert_eq!(ordered, vec![killer1, killer2, promo, hist, plain]);
     }
 
@@ -991,8 +971,7 @@ mod tests {
     // 正しく動く最小の証拠になる。
     #[test]
     fn mate_in_1() {
-        let mut board =
-            Board::from_sfen("4k4/9/9/9/9/8B/9/9/4K4 b G 1");
+        let mut board = Board::from_sfen("4k4/9/9/9/9/8B/9/9/4K4 b G 1");
         let mut searcher = Searcher::default();
         let (m, score) = searcher.search_bestmove(&mut board, 3, None, None);
         assert_eq!(move_to_usi(m.unwrap()), "G*5b");
@@ -1003,8 +982,7 @@ mod tests {
     // 王手延長が効いていることを示す。
     #[test]
     fn mate_in_3() {
-        let mut board =
-            Board::from_sfen("4k4/1S4S2/6G2/9/9/9/9/9/4K4 b GS 1");
+        let mut board = Board::from_sfen("4k4/1S4S2/6G2/9/9/9/9/9/4K4 b GS 1");
         let mut searcher = Searcher::default();
         let (m, _score) = searcher.search_bestmove(&mut board, 5, None, None);
         assert_eq!(move_to_usi(m.unwrap()), "G*6c");
@@ -1106,11 +1084,10 @@ mod tests {
         use crate::nnue::{Network, Rng};
         let net = InferenceNet::from_network(&Network::new(1));
         let mut searcher = Searcher::default();
-        searcher.set_evaluator(Evaluator::Nnue(InferenceNet::from_network(
-            &Network::new(1),
-        )));
-        let mut board =
-            Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b G2S2LP2p 1");
+        searcher.set_evaluator(Evaluator::Nnue(InferenceNet::from_network(&Network::new(
+            1,
+        ))));
+        let mut board = Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b G2S2LP2p 1");
         let check = |searcher: &Searcher, board: &Board| {
             let full = net.accumulate(board);
             let top = searcher.acc_stack.last().unwrap();

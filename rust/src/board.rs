@@ -59,8 +59,7 @@ pub fn hand_index(piece_type: i8) -> i32 {
 }
 
 /// 初期局面のSFEN。
-pub const STARTPOS_SFEN: &str =
-    "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+pub const STARTPOS_SFEN: &str = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
 
 /// 打ち手の移動元に使う基数。from = DROP_BASE + 持ち駒位置 で打ち手を表す。
 pub const DROP_BASE: u16 = 81;
@@ -169,8 +168,14 @@ fn step_moves(piece_type: i8) -> &'static [(i32, i32)] {
             &[(0, -1), (-1, -1), (1, -1), (-1, 0), (1, 0), (0, 1)]
         }
         KING => &[
-            (-1, -1), (0, -1), (1, -1), (-1, 0),
-            (1, 0), (-1, 1), (0, 1), (1, 1),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (-1, 0),
+            (1, 0),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
         ],
         HORSE => &[(0, -1), (0, 1), (-1, 0), (1, 0)],
         DRAGON => &[(-1, -1), (1, -1), (-1, 1), (1, 1)],
@@ -256,17 +261,29 @@ const ZOBRIST: Zobrist = {
 
 /// 手番をZobrist表の添字に変換する。
 fn color_index(color: i8) -> usize {
-    if color == SENTE { 0 } else { 1 }
+    if color == SENTE {
+        0
+    } else {
+        1
+    }
 }
 
 /// 段 y が color 側にとって行き場のなくなる段かを返す。
 fn is_last_rank(color: i8, y: i32) -> bool {
-    if color == SENTE { y == 0 } else { y == 8 }
+    if color == SENTE {
+        y == 0
+    } else {
+        y == 8
+    }
 }
 
 /// 段 y が桂の行き場のなくなる2段以内かを返す。
 fn is_last_two_ranks(color: i8, y: i32) -> bool {
-    if color == SENTE { y <= 1 } else { y >= 7 }
+    if color == SENTE {
+        y <= 1
+    } else {
+        y >= 7
+    }
 }
 
 /// 将棋の局面を表す構造体。
@@ -347,7 +364,11 @@ impl Board {
             x += 1;
             i += 1;
         }
-        board.turn = if parts.len() < 2 || parts[1] == "b" { SENTE } else { GOTE };
+        board.turn = if parts.len() < 2 || parts[1] == "b" {
+            SENTE
+        } else {
+            GOTE
+        };
         if parts.len() >= 3 && parts[2] != "-" {
             let mut count: u8 = 0;
             for ch in parts[2].chars() {
@@ -369,11 +390,8 @@ impl Board {
         board.history = vec![board.hash];
         for color in [SENTE, GOTE] {
             let target = color * KING;
-            board.king_sqs[color_index(color)] = board
-                .squares
-                .iter()
-                .position(|&p| p == target)
-                .unwrap_or(0);
+            board.king_sqs[color_index(color)] =
+                board.squares.iter().position(|&p| p == target).unwrap_or(0);
         }
         board
     }
@@ -431,7 +449,11 @@ impl Board {
                 }
             }
         }
-        out.push_str(if hand_text.is_empty() { "-" } else { &hand_text });
+        out.push_str(if hand_text.is_empty() {
+            "-"
+        } else {
+            &hand_text
+        });
         out.push_str(&format!(" {}", self.move_number));
         out
     }
@@ -685,9 +707,7 @@ impl Board {
                 let nx = x + dx;
                 let ny = y + dy * color as i32;
                 if (0..9).contains(&nx) && (0..9).contains(&ny) {
-                    self.append_board_move(
-                        moves, color, sq, (ny * 9 + nx) as usize, piece_type,
-                    );
+                    self.append_board_move(moves, color, sq, (ny * 9 + nx) as usize, piece_type);
                 }
             }
             for &(dx, dy) in slide_moves(piece_type) {
@@ -718,9 +738,7 @@ impl Board {
                     continue;
                 }
                 let y = (sq / 9) as i32;
-                if (piece_type == PAWN || piece_type == LANCE)
-                    && is_last_rank(color, y)
-                {
+                if (piece_type == PAWN || piece_type == LANCE) && is_last_rank(color, y) {
                     continue;
                 }
                 if piece_type == KNIGHT && is_last_two_ranks(color, y) {
@@ -790,8 +808,8 @@ impl Board {
             let piece_type = move_drop_type(m);
             let idx = hand_index(piece_type) as usize;
             let old = self.hands[ci][idx];
-            self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
-                ^ ZOBRIST.hand[ci][idx][(old - 1) as usize];
+            self.hash ^=
+                ZOBRIST.hand[ci][idx][old as usize] ^ ZOBRIST.hand[ci][idx][(old - 1) as usize];
             self.hands[ci][idx] = old - 1;
             self.squares[to] = color * piece_type;
             self.hash ^= ZOBRIST.piece[(color * piece_type + 14) as usize][to];
@@ -804,8 +822,8 @@ impl Board {
                 let base_type = if demoted != 0 { demoted } else { cap_type };
                 let idx = hand_index(base_type) as usize;
                 let old = self.hands[ci][idx];
-                self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
-                    ^ ZOBRIST.hand[ci][idx][(old + 1) as usize];
+                self.hash ^=
+                    ZOBRIST.hand[ci][idx][old as usize] ^ ZOBRIST.hand[ci][idx][(old + 1) as usize];
                 self.hands[ci][idx] = old + 1;
                 self.hash ^= ZOBRIST.piece[(captured + 14) as usize][to];
             }
@@ -867,8 +885,8 @@ impl Board {
             self.hash ^= ZOBRIST.piece[(color * piece_type + 14) as usize][to];
             self.squares[to] = EMPTY;
             let old = self.hands[ci][idx];
-            self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
-                ^ ZOBRIST.hand[ci][idx][(old + 1) as usize];
+            self.hash ^=
+                ZOBRIST.hand[ci][idx][old as usize] ^ ZOBRIST.hand[ci][idx][(old + 1) as usize];
             self.hands[ci][idx] = old + 1;
         } else {
             let new_piece = self.squares[to];
@@ -890,8 +908,8 @@ impl Board {
                 let base_type = if demoted != 0 { demoted } else { cap_type };
                 let idx = hand_index(base_type) as usize;
                 let old = self.hands[ci][idx];
-                self.hash ^= ZOBRIST.hand[ci][idx][old as usize]
-                    ^ ZOBRIST.hand[ci][idx][(old - 1) as usize];
+                self.hash ^=
+                    ZOBRIST.hand[ci][idx][old as usize] ^ ZOBRIST.hand[ci][idx][(old - 1) as usize];
                 self.hands[ci][idx] = old - 1;
                 self.squares[to] = captured;
                 self.hash ^= ZOBRIST.piece[(captured + 14) as usize][to];
@@ -1109,12 +1127,12 @@ mod tests {
     fn pawn_drop_respects_nifu() {
         let mut board = Board::from_sfen("4k4/9/9/4P4/9/9/9/9/4K4 b P 1");
         let moves = board.legal_moves();
-        assert!(moves.iter().all(|&m| !(move_is_drop(m)
-            && move_drop_type(m) == PAWN
-            && move_to_sq(m) % 9 == 4)));
-        assert!(moves.iter().any(|&m| move_is_drop(m)
-            && move_drop_type(m) == PAWN
-            && move_to_sq(m) % 9 != 4));
+        assert!(moves
+            .iter()
+            .all(|&m| !(move_is_drop(m) && move_drop_type(m) == PAWN && move_to_sq(m) % 9 == 4)));
+        assert!(moves
+            .iter()
+            .any(|&m| move_is_drop(m) && move_drop_type(m) == PAWN && move_to_sq(m) % 9 != 4));
     }
 
     // why: ヌルムーブは手番側のハッシュを反転させるだけであり、

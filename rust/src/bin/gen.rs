@@ -77,8 +77,7 @@ fn play_game(rng: &mut Rng, nodes: u64) -> (Vec<(String, i32)>, f64) {
             result = if board.turn == SENTE { 0.0 } else { 1.0 };
             break;
         }
-        let (bestmove, score) =
-            searcher.search_bestmove(&mut board, 30, None, Some(nodes));
+        let (bestmove, score) = searcher.search_bestmove(&mut board, 30, None, Some(nodes));
         let Some(mut bestmove) = bestmove else {
             result = if board.turn == SENTE { 0.0 } else { 1.0 };
             break;
@@ -88,7 +87,11 @@ fn play_game(rng: &mut Rng, nodes: u64) -> (Vec<(String, i32)>, f64) {
             break;
         }
         if ply >= 40 && score.abs() > 2500 {
-            result = if score * board.turn as i32 > 0 { 1.0 } else { 0.0 };
+            result = if score * board.turn as i32 > 0 {
+                1.0
+            } else {
+                0.0
+            };
             break;
         }
         if ply >= 2 && !board.in_check(board.turn) && score.abs() < MATE_SCORE - 1000 {
@@ -99,7 +102,10 @@ fn play_game(rng: &mut Rng, nodes: u64) -> (Vec<(String, i32)>, f64) {
         }
         board.make_move(bestmove);
         let sfen = board.to_sfen();
-        let key = sfen.rsplit_once(' ').map(|(h, _)| h.to_string()).unwrap_or(sfen);
+        let key = sfen
+            .rsplit_once(' ')
+            .map(|(h, _)| h.to_string())
+            .unwrap_or(sfen);
         let entry = seen.iter_mut().find(|(k, _)| *k == key);
         match entry {
             Some((_, count)) => {
@@ -193,8 +199,7 @@ fn run_augment(args: &[String]) {
             let Some(mut variant) = make_variant(&board, &mut rng) else {
                 continue;
             };
-            let (bestmove, score) =
-                searcher.search_bestmove(&mut variant, 30, None, Some(nodes));
+            let (bestmove, score) = searcher.search_bestmove(&mut variant, 30, None, Some(nodes));
             if bestmove.is_none() || score.abs() >= MATE_SCORE - 1000 {
                 continue;
             }
@@ -209,7 +214,12 @@ fn run_augment(args: &[String]) {
             total += 1;
         }
         if (i + 1) % 500 == 0 {
-            println!("augment {}/{} sources, {} variants", i + 1, sources.len(), total);
+            println!(
+                "augment {}/{} sources, {} variants",
+                i + 1,
+                sources.len(),
+                total
+            );
         }
     }
     println!("done: {total} variants -> {out_path}");

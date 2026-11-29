@@ -117,8 +117,7 @@ impl Engine {
             let key = tokens[i];
             if matches!(
                 key,
-                "btime" | "wtime" | "byoyomi" | "binc" | "winc" | "movetime"
-                    | "depth" | "nodes"
+                "btime" | "wtime" | "byoyomi" | "binc" | "winc" | "movetime" | "depth" | "nodes"
             ) && i + 1 < tokens.len()
             {
                 params.insert(key, tokens[i + 1].parse().unwrap_or(0));
@@ -141,7 +140,11 @@ impl Engine {
                 return (DEFAULT_DEPTH, Some(byoyomi as f64 / 1000.0 * 0.8), None);
             }
         }
-        let remaining = if self.board.turn > 0 { "btime" } else { "wtime" };
+        let remaining = if self.board.turn > 0 {
+            "btime"
+        } else {
+            "wtime"
+        };
         let inc = if self.board.turn > 0 { "binc" } else { "winc" };
         if let Some(&rest) = params.get(remaining) {
             let limit = rest as f64 / 1000.0 / 15.0
@@ -216,9 +219,7 @@ fn main() {
                 let mut board = engine.board.clone();
                 writeln!(out, "perft {}", board::perft(&mut board, depth)).unwrap();
             }
-            "eval" => {
-                writeln!(out, "eval {}", evaluate::evaluate(&engine.board)).unwrap()
-            }
+            "eval" => writeln!(out, "eval {}", evaluate::evaluate(&engine.board)).unwrap(),
             _ => {}
         }
         out.flush().unwrap();

@@ -20,8 +20,7 @@ fn table() -> &'static HashMap<u64, String> {
         for line in LINES {
             let mut board = Board::from_sfen(STARTPOS_SFEN);
             for usi_move in line {
-                t.entry(board.hash)
-                    .or_insert_with(|| usi_move.to_string());
+                t.entry(board.hash).or_insert_with(|| usi_move.to_string());
                 let m = board.parse_usi_move(usi_move);
                 board.make_move(m);
             }
