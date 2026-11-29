@@ -48,3 +48,4 @@
 | [LES-0001](lessons/0001-measurement-pitfalls.md) | 2026-11-29 | active | benchmarking | 計測の落とし穴： v10base バイナリの異常な速さ、nnue_weights.json の置き場所による評価の silent な切り替わり |
 | [LES-0002](lessons/0002-static-metrics-dont-predict.md) | 2026-11-29 | active | evaluation, nnue | 静的指標（相関・損失）は対局の強さを予測しない。ラウンド 7・11〜14 の証拠の集約 |
 | [LES-0003](lessons/0003-mutation-testing-baseline.md) | 2026-11-29 | active | testing, mutation | ミューテーションテストの導入（ラウンド6）と検出漏れの基準値。再実施はラウンド 7〜15 で欠落していた |
+| [LES-0004](lessons/0004-mutation-rerun-2026-11-29.md) | 2026-11-30 | active | testing, mutation | 再実施の結果： テスト追加で evaluate 72→13、search 217→186、board 142→139。`#[test]` 付け忘れで実行されていなかったテストを発見 |
