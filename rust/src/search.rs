@@ -938,6 +938,37 @@ mod tests {
         assert!(pos(&ordered, "1h1d") < pos(&ordered, "4i4h"));
     }
 
+    // why: キラー手・成り・履歴の加点は、取る手の加点がない手同士の
+    // 順序を決める。キラー1番手 > キラー2番手 > 成り > 履歴 >
+    // 無加点、という優先順位を固定する。
+    #[test]
+    fn ordered_moves_secondary_bonuses() {
+        let mut board = Board::from_sfen("k7r/9/6P2/4r3p/4P4/9/9/8R/4KG3 b - 1");
+        let pick = |board: &mut Board, usi: &str| {
+            board
+                .legal_moves()
+                .into_iter()
+                .find(|m| move_to_usi(*m) == usi)
+                .unwrap()
+        };
+        let killer1 = pick(&mut board, "4i4h");
+        let killer2 = pick(&mut board, "1h1g");
+        let promo = pick(&mut board, "3c3b+");
+        let hist = pick(&mut board, "5i6i");
+        let plain = pick(&mut board, "1h2h");
+        let mut s = Searcher::default();
+        s.record_killer(0, killer2);
+        s.record_killer(0, killer1);
+        s.history[hist as usize] = 5000;
+        let ordered = s.ordered_moves(
+            &board,
+            vec![plain, hist, promo, killer2, killer1],
+            None,
+            0,
+        );
+        assert_eq!(ordered, vec![killer1, killer2, promo, hist, plain]);
+    }
+
     // why: 3段の取り合いでは、利得列を後方へ畳み込む計算が要る。
     // 飛車で歩を取り、歩で取り返され、角でさらに取り返す交換が
     // -680 になることを固定し、畳み込みの符号ミスを検出する。

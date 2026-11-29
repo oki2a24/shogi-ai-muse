@@ -675,6 +675,26 @@ mod tests {
         assert_eq!(count_king_defenders(&b, SENTE), 2);
     }
 
+    // why: 玉の座標は先手・後手の両方について正しくなければならず、
+    // 後手の守り駒が先手の玉へ接近するボーナスは先手玉の座標を
+    // 使う。先手玉付近の後手駒で固定しないと、先手玉側の座標
+    // 計算（% と / の取り違え）を検出できない。
+    #[test]
+    fn sente_king_coordinates_affect_proximity() {
+        let sfen = "4k4/9/9/9/9/9/4g4/9/4K4 b - 1";
+        let f = extract_features(&Board::from_sfen(sfen));
+        assert_eq!(f[F_DEFENDER_PROXIMITY], -4);
+        assert_eq!(evaluate(&Board::from_sfen(sfen)), -514);
+    }
+
+    // why: 玉の安全度は特徴量としても独立に立つ。符号や累積の
+    // 取り違えは、合計値では駒の価値と混ざって見えにくい。
+    #[test]
+    fn king_safety_feature_stands_alone() {
+        let f = extract_features(&Board::from_sfen("4k4/9/9/9/9/9/9/9/4KG3 b - 1"));
+        assert_eq!(f[F_KING_SAFETY], 1);
+    }
+
     // why: ベンチ局面の評価値を固定し、玉の座標計算や接近・安全度の
     // 境界が絡む書き換えを、合計値の段階でも検出できるようにする。
     // 値は検証済みの現行実装の出力である。
