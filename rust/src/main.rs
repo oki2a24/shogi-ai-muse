@@ -37,6 +37,11 @@ fn find_nnue_weights() -> Option<String> {
 struct Engine {
     board: Board,
     searcher: Searcher,
+    /// 現在の Difficulty の段階（1〜5）。
+    ///
+    /// usinewgame で探索器を作り直しても段階が戻らないよう、
+    /// 探索器とは別に保持して再適用する。
+    difficulty: i32,
 }
 
 impl Engine {
@@ -56,6 +61,27 @@ impl Engine {
         Engine {
             board: Board::from_sfen(STARTPOS_SFEN),
             searcher,
+            difficulty: 5,
+        }
+    }
+
+    /// setoption コマンドを解釈し、Difficulty の段階を反映する。
+    ///
+    /// 対応するオプションは Difficulty のみで、それ以外は無視する。
+    /// 形式: setoption name Difficulty value Lv3
+    fn set_option(&mut self, tokens: &[&str]) {
+        if tokens.len() >= 5
+            && tokens[1] == "name"
+            && tokens[2] == "Difficulty"
+            && tokens[3] == "value"
+        {
+            if let Some(level) = tokens[4]
+                .strip_prefix("Lv")
+                .and_then(|n| n.parse::<i32>().ok())
+            {
+                self.difficulty = level.clamp(1, 5);
+                self.searcher.apply_difficulty(self.difficulty);
+            }
         }
     }
 
@@ -160,12 +186,21 @@ fn main() {
             "usi" => {
                 writeln!(out, "id name shogi-ai-rs").unwrap();
                 writeln!(out, "id author Muse").unwrap();
+                writeln!(
+                    out,
+                    "option name Difficulty type combo default Lv5 var Lv1 var Lv2 var Lv3 var Lv4 var Lv5"
+                )
+                .unwrap();
                 writeln!(out, "usiok").unwrap();
             }
             "isready" => writeln!(out, "readyok").unwrap(),
             "usinewgame" => {
+                let difficulty = engine.difficulty;
                 engine = Engine::new();
+                engine.difficulty = difficulty;
+                engine.searcher.apply_difficulty(difficulty);
             }
+            "setoption" => engine.set_option(&tokens),
             "position" => engine.set_position(&tokens),
             "go" => writeln!(out, "{}", engine.go(&tokens)).unwrap(),
             "d" => writeln!(out, "{}", engine.board.to_sfen()).unwrap(),

@@ -69,6 +69,14 @@ pub struct Searcher {
     evaluator: Evaluator,
     /// NNUE用アキュムレータのスタック。探索の深さに対応する。
     acc_stack: Vec<[f32; L1 * 2]>,
+    /// ヌルムーブ剪定を使うか。Difficulty の段階で切り替える。
+    pub use_nmp: bool,
+    /// LMR（後期手削減）を使うか。Difficulty の段階で切り替える。
+    pub use_lmr: bool,
+    /// 取る手の並び替えにSEEを使うか。偽の場合はMVV-LVAで並べる。
+    pub use_see_ordering: bool,
+    /// SEEが負の取る手をキラー手・静かな手より後ろに回すか。
+    pub demote_losing_captures: bool,
 }
 
 impl Default for Searcher {
@@ -83,6 +91,10 @@ impl Default for Searcher {
             node_limit: None,
             evaluator: Evaluator::Handcrafted,
             acc_stack: Vec::new(),
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
         }
     }
 }
@@ -91,6 +103,23 @@ impl Searcher {
     /// 評価関数の種別を差し替える。
     pub fn set_evaluator(&mut self, evaluator: Evaluator) {
         self.evaluator = evaluator;
+    }
+
+    /// 強さの段階（USIオプション Difficulty）を適用する。
+    ///
+    /// 段階はこのエンジンが強くなってきた歴史に1つずつ対応する。
+    /// 1: 初期構成（並び替えはMVV-LVA、剪定なし）
+    /// 2: ヌルムーブ剪定を追加
+    /// 3: LMR（後期手削減）を追加
+    /// 4: 取る手の並び替えにSEEを導入
+    /// 5: SEEが負の取る手の格下げを追加（現在の最強構成）
+    /// 範囲外の値は最も近い段階に丸める。
+    pub fn apply_difficulty(&mut self, level: i32) {
+        let level = level.clamp(1, 5);
+        self.use_nmp = level >= 2;
+        self.use_lmr = level >= 3;
+        self.use_see_ordering = level >= 4;
+        self.demote_losing_captures = level >= 5;
     }
 
     /// 局面を先手視点で評価する（設定された評価関数による）。
@@ -359,6 +388,7 @@ impl Searcher {
         // ヌルムーブ剪定: 手番を渡してもβ以上なら、この局面は十分良い
         // とみなして枝を切る。王手回避が絡む局面と詰み間際は対象外。
         if allow_null
+            && self.use_nmp
             && !in_check_now
             && ply > 0
             && depth >= 3
@@ -390,7 +420,8 @@ impl Searcher {
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
             // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
             // 取る手・成る手・打つ手・王手回避局面は削減しない。
-            let reduce = !first
+            let reduce = self.use_lmr
+                && !first
                 && depth >= 3
                 && move_count > 3
                 && !in_check_now
@@ -593,15 +624,28 @@ impl Searcher {
                     score += 100_000_000;
                 }
                 if !move_is_drop(m) && board.squares[move_to_sq(m)] != 0 {
-                    // 取る手はSEE（そのマスでの交換の純損益）で並べる。
-                    // MVV-LVAでは分からない「守られている駒を取る
-                    // 損な手」を後ろに回せる。SEEが負の手は交換で損を
-                    // するため、キラー手や静かな手より後ろに置く。
-                    let s = see(board, m) as i64;
-                    if s >= 0 {
-                        score += 10_000_000 + s * 16;
+                    if self.use_see_ordering {
+                        // 取る手はSEE（そのマスでの交換の純損益）で並べる。
+                        // MVV-LVAでは分からない「守られている駒を取る
+                        // 損な手」を後ろに回せる。SEEが負の手は交換で損を
+                        // するため、キラー手や静かな手より後ろに置く
+                        // （この格下げは Difficulty 5 のみ）。
+                        let s = see(board, m) as i64;
+                        if s >= 0 {
+                            score += 10_000_000 + s * 16;
+                        } else if self.demote_losing_captures {
+                            score += s * 16;
+                        } else {
+                            score += 10_000_000 + s * 16;
+                        }
                     } else {
-                        score += s * 16;
+                        // SEE導入前の並び替え（MVV-LVA）: 取る駒の価値が
+                        // 高く、取る側の駒が安い手ほど前に置く。
+                        let victim = board.squares[move_to_sq(m)];
+                        let attacker = board.squares[move_from_sq(m) as usize];
+                        score += 10_000_000
+                            + piece_value(victim.abs()) as i64 * 16
+                            - piece_value(attacker.abs()) as i64;
                     }
                 }
                 if m == killers[0] {
@@ -718,6 +762,34 @@ fn see(board: &Board, m: u16) -> i32 {
 mod tests {
     use super::*;
     use crate::board::{move_to_usi, STARTPOS_SFEN};
+
+    // why: 既定（Difficulty 未指定）が現在の最強構成であることが、
+    // これまでの対局検証すべての前提になっているため。
+    #[test]
+    fn difficulty_default_is_strongest() {
+        let s = Searcher::default();
+        assert!(s.use_nmp);
+        assert!(s.use_lmr);
+        assert!(s.use_see_ordering);
+        assert!(s.demote_losing_captures);
+    }
+
+    // why: 各段階が「NMP追加→LMR追加→SEE追加→負SEE格下げ追加」という
+    // 強化の歴史と1つずつ対応することを固定し、段階の取り違えを防ぐ。
+    #[test]
+    fn difficulty_levels_match_history() {
+        let mut s = Searcher::default();
+        s.apply_difficulty(1);
+        assert!(!s.use_nmp && !s.use_lmr && !s.use_see_ordering && !s.demote_losing_captures);
+        s.apply_difficulty(2);
+        assert!(s.use_nmp && !s.use_lmr && !s.use_see_ordering && !s.demote_losing_captures);
+        s.apply_difficulty(3);
+        assert!(s.use_nmp && s.use_lmr && !s.use_see_ordering && !s.demote_losing_captures);
+        s.apply_difficulty(4);
+        assert!(s.use_nmp && s.use_lmr && s.use_see_ordering && !s.demote_losing_captures);
+        s.apply_difficulty(5);
+        assert!(s.use_nmp && s.use_lmr && s.use_see_ordering && s.demote_losing_captures);
+    }
 
     // why: 1手詰みを見つけられることは、探索と手生成が連携して
     // 正しく動く最小の証拠になる。
