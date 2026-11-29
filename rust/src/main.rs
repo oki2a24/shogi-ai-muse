@@ -55,7 +55,7 @@ impl Engine {
         let mut searcher = Searcher::default();
         if let Some(path) = find_nnue_weights() {
             if let Ok(net) = Network::load(&path) {
-                searcher.set_evaluator(Evaluator::Nnue(InferenceNet::from_network(&net)));
+                searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(&net))));
             }
         }
         Engine {
@@ -149,7 +149,7 @@ impl Engine {
         if let Some(&rest) = params.get(remaining) {
             let limit = rest as f64 / 1000.0 / 15.0
                 + params.get(inc).copied().unwrap_or(0) as f64 / 1000.0 * 0.5;
-            return (DEFAULT_DEPTH, Some(limit.max(0.05).min(30.0)), None);
+            return (DEFAULT_DEPTH, Some(limit.clamp(0.05, 30.0)), None);
         }
         (4, None, None)
     }

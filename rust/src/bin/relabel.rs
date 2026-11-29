@@ -79,7 +79,7 @@ fn main() {
         )
         .unwrap();
         done += 1;
-        if done % 500 == 0 {
+        if done.is_multiple_of(500) {
             eprintln!("{done} positions relabeled");
         }
     }

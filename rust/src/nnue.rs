@@ -51,7 +51,7 @@ pub fn piece_feature(perspective: i8, king_sq: usize, sq: usize, piece: i8) -> u
         ky = 8 - ky;
         (8 - x, 8 - y, piece < 0)
     };
-    let code = TYPE_INDEX[piece.abs() as usize] + if own { 0 } else { 13 };
+    let code = TYPE_INDEX[piece.unsigned_abs() as usize] + if own { 0 } else { 13 };
     let rel_y = py - ky + 8;
     let rel_x = (px - kx).abs();
     base + (code as usize * 17 + rel_y as usize) * 9 + rel_x as usize

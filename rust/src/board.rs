@@ -229,7 +229,7 @@ const fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-const ZOBRIST: Zobrist = {
+static ZOBRIST: Zobrist = {
     let mut state: u64 = 20261128;
     let mut piece = [[0u64; 81]; 29];
     let mut i = 0;

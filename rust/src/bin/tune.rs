@@ -118,7 +118,7 @@ fn main() {
         .iter()
         .enumerate()
         .filter(|(i, _)| i % 10 != 0)
-        .map(|(_, s)| s.clone())
+        .map(|(_, s)| *s)
         .collect();
     println!("samples: train {} holdout {}", train.len(), holdout.len());
 

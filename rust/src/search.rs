@@ -52,8 +52,9 @@ impl TTEntry {
 pub enum Evaluator {
     /// 手作り評価（evaluate.rs）。
     Handcrafted,
-    /// 学習型評価（NNUE、推論用f32版）。
-    Nnue(InferenceNet),
+    /// 学習型評価（NNUE、推論用f32版）。ネットワークは大きいため
+    /// Box で保持し、列挙型のサイズ差を抑える。
+    Nnue(Box<InferenceNet>),
 }
 
 /// 探索の構成（Difficulty の段階ごとに切り替わる設定一式）。
@@ -90,7 +91,11 @@ impl SearchConfig {
 /// 段階はこのエンジンが強くなってきた歴史に1つずつ対応する。
 /// 方針: 新しい最強構成を採用したら、既存の行は変更せず、末尾に
 /// 1行追加して次のレベルにする。行は BASE からの上書きで書くため、
-/// その段階で何が加わったかが行から読み取れる。
+/// その段階で何が加わったかが行から読み取れる。全項目を指定する
+/// 行でも `..SearchConfig::BASE` を省かない（表記の統一と、将来
+/// 項目が増えたときに BASE の値を引き継ぐため）。そのため
+/// needless_update の警告は意図的に抑止する。
+#[allow(clippy::needless_update)]
 pub static DIFFICULTY_LEVELS: &[SearchConfig] = &[
     // Lv1: 初期構成（並び替えはMVV-LVA、剪定なし）
     SearchConfig::BASE,
@@ -354,7 +359,7 @@ impl Searcher {
             }
         }
         if let Some(deadline) = self.deadline {
-            if self.nodes % 1024 == 0 && Instant::now() >= deadline {
+            if self.nodes.is_multiple_of(1024) && Instant::now() >= deadline {
                 return Err(Timeout);
             }
         }
@@ -710,7 +715,7 @@ impl Searcher {
                 (score, m)
             })
             .collect();
-        keyed.sort_by(|a, b| b.0.cmp(&a.0));
+        keyed.sort_by_key(|k| std::cmp::Reverse(k.0));
         keyed.into_iter().map(|(_, m)| m).collect()
     }
 }
@@ -1084,8 +1089,8 @@ mod tests {
         use crate::nnue::{Network, Rng};
         let net = InferenceNet::from_network(&Network::new(1));
         let mut searcher = Searcher::default();
-        searcher.set_evaluator(Evaluator::Nnue(InferenceNet::from_network(&Network::new(
-            1,
+        searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(
+            &Network::new(1),
         ))));
         let mut board = Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b G2S2LP2p 1");
         let check = |searcher: &Searcher, board: &Board| {
