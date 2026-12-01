@@ -41,7 +41,8 @@
 | [EXP-0008](experiments/0008-round13-output-scale.md) | 2026-11-29 | discarded | nnue, training | ラウンド13： 出力圧縮の原因（目標クランプ ±1556）を直し相関 0.981 でも 0–20。木の膨張は不変 |
 | [EXP-0009](experiments/0009-round14-pst-refactor.md) | 2026-11-29 | kept | evaluation, pst | ラウンド14： 評価関数の PST 化（強さ中立の基盤整備）を採用。調整した PST 重みは 3–17 で却下 |
 | [EXP-0010](experiments/0010-round15-giving-check-extension.md) | 2026-11-29 | discarded | search, extensions | ラウンド15： 王手をかける側の延長はベンチ段階で爆発（終盤 depth 8 が 300 秒で終わらない）。対局に進まず却下 |
-| [EXP-0011](experiments/0011-lishogi-strength-estimation.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 棋力推定の実施記録（測定中）： ラダー3ペア完了（Lv4 は点推定で Lv3 を下回る）、錨は対局待ち。ブリッジの KeyError と対処パッチも記録 |
+| [EXP-0011](experiments/0011-lishogi-strength-estimation.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 棋力推定の実施記録（開始・途中経過）。ラダーの最終結果は EXP-0012 に続報 |
+| [EXP-0012](experiments/0012-ladder-final-results.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 相対ラダーの最終結果： 隣接差は非単調（+95/+127/−58/+41）、合算 +204 に対し直接対戦は +76。60局では解像できず、総幅は直接対戦を主値にする |
 
 ## 教訓（lessons）
 
@@ -51,3 +52,4 @@
 | [LES-0002](lessons/0002-static-metrics-dont-predict.md) | 2026-11-29 | active | evaluation, nnue | 静的指標（相関・損失）は対局の強さを予測しない。ラウンド 7・11〜14 の証拠の集約 |
 | [LES-0003](lessons/0003-mutation-testing-baseline.md) | 2026-11-29 | active | testing, mutation | ミューテーションテストの導入（ラウンド6）と検出漏れの基準値。再実施はラウンド 7〜15 で欠落していた |
 | [LES-0004](lessons/0004-mutation-rerun-2026-11-29.md) | 2026-11-30 | active | testing, mutation | 再実施の結果： テスト追加で evaluate 72→13、search 217→186、board 142→139。`#[test]` 付け忘れで実行されていなかったテストを発見 |
+| [LES-0005](lessons/0005-verify-injection-empirically.md) | 2026-12-01 | active | difficulty, matches, benchmarking | 測定ラッパの注入は構成から推測せず観測で実証する： engine_lv.py の setoption 注入は match_usi が usi を送らず無言で無効だった |

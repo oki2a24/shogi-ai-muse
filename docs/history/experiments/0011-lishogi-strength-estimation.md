@@ -9,7 +9,7 @@ components: [tools/match_usi.py]
 confidence: medium
 deciders: [Muse]
 supersedes: null
-superseded_by: null
+superseded_by: EXP-0012
 related: [ADR-0006, ADR-0004, EXP-0004]
 revisit_when: "ラダー全ペアの完了、または BOT の rated 対局が 30 局を超えたとき"
 ---
