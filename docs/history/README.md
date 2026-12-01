@@ -25,6 +25,7 @@
 | [ADR-0003](decisions/0003-adoption-by-measured-matches.md) | 2026-11-29 | accepted | evaluation, matches | 採用は対局の実測で決める。静的指標では採用しない。2 段階ゲートはその運用形 |
 | [ADR-0004](decisions/0004-difficulty-levels.md) | 2026-11-29 | accepted | difficulty, usi, shogihome | Difficulty Lv1〜Lv5 で過去の強さを選べるようにした。定義は DIFFICULTY_LEVELS 表に一本化 |
 | [ADR-0005](decisions/0005-history-archive.md) | 2026-11-29 | accepted | documentation | 開発履歴をこのアーカイブに記録する。AGENTS.md には参照だけを置く |
+| [ADR-0006](decisions/0006-lishogi-strength-measurement.md) | 2026-12-01 | accepted | difficulty, lishogi, matches | Difficulty の棋力を級・段の目安で示すため、相対ラダー＋Lishogi 実測の錨＋換算表の方式を採用 |
 
 ## 実験（experiments、却下を含む）
 
@@ -40,6 +41,7 @@
 | [EXP-0008](experiments/0008-round13-output-scale.md) | 2026-11-29 | discarded | nnue, training | ラウンド13： 出力圧縮の原因（目標クランプ ±1556）を直し相関 0.981 でも 0–20。木の膨張は不変 |
 | [EXP-0009](experiments/0009-round14-pst-refactor.md) | 2026-11-29 | kept | evaluation, pst | ラウンド14： 評価関数の PST 化（強さ中立の基盤整備）を採用。調整した PST 重みは 3–17 で却下 |
 | [EXP-0010](experiments/0010-round15-giving-check-extension.md) | 2026-11-29 | discarded | search, extensions | ラウンド15： 王手をかける側の延長はベンチ段階で爆発（終盤 depth 8 が 300 秒で終わらない）。対局に進まず却下 |
+| [EXP-0011](experiments/0011-lishogi-strength-estimation.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 棋力推定の実施記録（測定中）： ラダー3ペア完了（Lv4 は点推定で Lv3 を下回る）、錨は対局待ち。ブリッジの KeyError と対処パッチも記録 |
 
 ## 教訓（lessons）
 
