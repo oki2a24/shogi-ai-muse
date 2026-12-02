@@ -47,6 +47,7 @@
 | [EXP-0011](experiments/0011-lishogi-strength-estimation.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 棋力推定の実施記録（開始・途中経過）。ラダーの最終結果は EXP-0012 に続報 |
 | [EXP-0012](experiments/0012-ladder-final-results.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 相対ラダーの最終結果： 隣接差は非単調（+95/+127/−58/+41）、合算 +204 に対し直接対戦は +76。60局では解像できず、総幅は直接対戦を主値にする |
 | [EXP-0013](experiments/0013-property-testing-phase1.md) | 2026-12-02 | kept | testing, board, mutation | プロパティテスト Phase 1（board）： 検出漏れ 139→118/802（新規検出21件・再発0件）。board の基準値を 118 に更新 |
+| [EXP-0014](experiments/0014-property-testing-phase2.md) | 2026-12-02 | kept | testing, evaluate, search, mutation | プロパティテスト Phase 2： evaluate 対称性は成立、search スコア不変性はデルタ剪定で不成立のため順列性に作り替え。検出漏れ evaluate 13→11/337、search 186→175/465 |
 
 ## 教訓（lessons）
 
@@ -57,3 +58,4 @@
 | [LES-0003](lessons/0003-mutation-testing-baseline.md) | 2026-11-29 | active | testing, mutation | ミューテーションテストの導入（ラウンド6）と検出漏れの基準値。再実施はラウンド 7〜15 で欠落していた |
 | [LES-0004](lessons/0004-mutation-rerun-2026-11-29.md) | 2026-11-30 | active | testing, mutation | 再実施の結果： テスト追加で evaluate 72→13、search 217→186、board 142→139。`#[test]` 付け忘れで実行されていなかったテストを発見 |
 | [LES-0005](lessons/0005-verify-injection-empirically.md) | 2026-12-01 | active | difficulty, matches, benchmarking | 測定ラッパの注入は構成から推測せず観測で実証する： engine_lv.py の setoption 注入は match_usi が usi を送らず無言で無効だった |
+| [LES-0006](lessons/0006-fixed-depth-score-not-ordering-invariant.md) | 2026-12-02 | active | search, testing | 固定深さスコアは並び替えに対して厳密には不変でない： 静止探索のデルタ剪定が α 依存のため、スコアが小幅に動く（観測 10 点） |
