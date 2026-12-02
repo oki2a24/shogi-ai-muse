@@ -28,6 +28,7 @@
 | [ADR-0006](decisions/0006-lishogi-strength-measurement.md) | 2026-12-01 | accepted | difficulty, lishogi, matches | Difficulty の棋力を級・段の目安で示すため、相対ラダー＋Lishogi 実測の錨＋換算表の方式を採用 |
 | [ADR-0007](decisions/0007-property-based-testing.md) | 2026-12-02 | accepted | testing, board, mutation | ユニットテストにプロパティテストを段階導入する。ハーネスは外部クレートを使わず自前実装とし、効果は検出漏れ数で測る |
 | [ADR-0008](decisions/0008-lishogi-stopping-rule.md) | 2026-12-02 | accepted | lishogi, matches | Lishogi 錨測定に段階制の打ち切りルールを設けた（受動は 2026-12-16 まで、能動策を挟み、2027-01-31 に到達度で評価を確定） |
+| [ADR-0009](decisions/0009-mac-sleep-handling.md) | 2026-12-02 | accepted | lishogi, matches | ADR-0008 の補完: Mac のスリープは対局中以外なら可とし、宣言した長期オフラインの日数だけ打ち切りを最大 +2 週間（2027-02-14 上限）ずらせる |
 
 ## 実験（experiments、却下を含む）
 
