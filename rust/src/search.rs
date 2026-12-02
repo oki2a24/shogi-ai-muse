@@ -814,6 +814,7 @@ fn see(board: &Board, m: u16) -> i32 {
 mod tests {
     use super::*;
     use crate::board::{move_to_usi, STARTPOS_SFEN};
+    use crate::testutil::{board_after, check_playout, random_playout, usi_history};
 
     // why: 既定（Difficulty 未指定）が現在の最強構成であることが、
     // これまでの対局検証すべての前提になっているため。
@@ -1124,5 +1125,80 @@ mod tests {
             check(&searcher, &board);
         }
         assert_eq!(searcher.acc_stack.len(), 1);
+    }
+
+    // why: 並び替えは手の「順序」だけを変えるもので、手の集合を
+    // 変えてはならない（手を落としたり重複させたりすると探索が
+    // 静かに壊れる）。SEE順序付けと負SEE降格の有無で、並び替え
+    // 結果が合法手の順列になっていることをランダム局面で保証
+    // する。固定深さスコアの一致は性質にできない: 静止探索の
+    // デルタ剪定が現在のαに依存するため、スコアは並び替えで
+    // 小さく変わりうる（EXP-0014・LES-0006）。
+    #[test]
+    fn prop_ordering_preserves_move_set() {
+        let configs = [
+            SearchConfig::BASE,
+            SearchConfig {
+                use_see_ordering: true,
+                ..SearchConfig::BASE
+            },
+            SearchConfig {
+                use_see_ordering: true,
+                demote_losing_captures: true,
+                ..SearchConfig::BASE
+            },
+        ];
+        let searchers: Vec<Searcher> = configs
+            .iter()
+            .map(|&config| Searcher {
+                config,
+                ..Searcher::default()
+            })
+            .collect();
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let legal = board.legal_moves();
+                let mut expected = legal.clone();
+                expected.sort_unstable();
+                for (config, searcher) in configs.iter().zip(&searchers) {
+                    let mut ordered = searcher.ordered_moves(board, legal.clone(), None, 0);
+                    ordered.sort_unstable();
+                    if ordered != expected {
+                        return Err(format!("並び替えで手の集合が変わる: config={config:?}"));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 探索は合法手のある局面では必ず合法手を返さなければ
+    // ならない（非法手の bestmove は対局を破綻させる）。
+    // ランダム対局から標本した局面で、最強構成（既定）の
+    // 深さ2探索について保証する。全局面での探索はテスト時間の
+    // 都合で標本に限る。
+    #[test]
+    fn prop_search_returns_legal_move() {
+        for seed in 1..=6 {
+            let moves = random_playout(seed, 200);
+            for ply in (16..=192).step_by(16) {
+                if ply > moves.len() {
+                    break;
+                }
+                let position = &moves[..ply];
+                let mut board = board_after(position);
+                let legal = board.legal_moves();
+                if legal.is_empty() {
+                    continue;
+                }
+                let mut searcher = Searcher::default();
+                let (m, _score) = searcher.search_bestmove(&mut board, 2, None, None);
+                assert!(
+                    matches!(m, Some(mv) if legal.contains(&mv)),
+                    "探索が合法手を返さない: seed={seed} ply={ply} move={m:?} moves={}",
+                    usi_history(position)
+                );
+            }
+        }
     }
 }
