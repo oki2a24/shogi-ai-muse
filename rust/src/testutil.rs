@@ -43,6 +43,23 @@ pub fn board_after(moves: &[u16]) -> Board {
     board
 }
 
+/// 局面を 180 度回転し、先後を入れ替えた局面を返す。
+///
+/// 評価値の対称性（反転した局面では符号が反転する）の検証用。
+/// 盤・持ち駒・手番を入れ替えた後、SFEN を経由してハッシュや
+/// 玉の位置などの派生状態を再計算させる。
+pub fn flip_board(board: &Board) -> Board {
+    let mut flipped = Board::default();
+    for sq in 0..81 {
+        flipped.squares[80 - sq] = -board.squares[sq];
+    }
+    flipped.hands[0] = board.hands[1];
+    flipped.hands[1] = board.hands[0];
+    flipped.turn = -board.turn;
+    flipped.move_number = board.move_number;
+    Board::from_sfen(&flipped.to_sfen())
+}
+
 /// 手順を USI 表記の空白区切り文字列にする（失敗報告用）。
 pub fn usi_history(moves: &[u16]) -> String {
     moves

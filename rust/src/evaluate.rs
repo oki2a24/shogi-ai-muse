@@ -330,6 +330,7 @@ pub fn evaluate(board: &Board) -> i32 {
 mod tests {
     use super::*;
     use crate::board::STARTPOS_SFEN;
+    use crate::testutil::{check_playout, flip_board};
 
     // why: 初期局面は先後対称なので評価値が0になるはずであり、
     // 対称性の崩れ（先手視点への正規化ミス）を検出できる。
@@ -344,6 +345,32 @@ mod tests {
     fn startpos_features_are_zero() {
         let f = extract_features(&Board::from_sfen(STARTPOS_SFEN));
         assert!(f.iter().all(|&v| v == 0));
+    }
+
+    // why: 評価は先手視点の符号付き集計であり、局面を180度回転
+    // して先後を入れ替えれば評価値の符号が反転するはずである。
+    // 初期局面の0だけでは非対称な局面の片側計算ミス（接近や
+    // 玉の安全度など、片方の玉だけを見る特徴量）を検出できない
+    // ため、ランダム対局の全局面で保証する。反転を2回かけると
+    // 元に戻ることもあわせて確認し、反転ヘルパ自体の誤りを除く。
+    #[test]
+    fn prop_evaluate_flips_sign_on_flipped_board() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let flipped = flip_board(board);
+                if flip_board(&flipped).to_sfen() != board.to_sfen() {
+                    return Err("反転を2回かけても局面が戻らない".to_string());
+                }
+                let original = evaluate(board);
+                let mirrored = evaluate(&flipped);
+                if original != -mirrored {
+                    return Err(format!(
+                        "反転局面で評価値の符号が反転しない: 元={original} 反転={mirrored}"
+                    ));
+                }
+                Ok(())
+            });
+        }
     }
 
     // why: Python版で不一致が見つかった持ち駒のある局面を使い、
