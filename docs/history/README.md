@@ -26,6 +26,7 @@
 | [ADR-0004](decisions/0004-difficulty-levels.md) | 2026-11-29 | accepted | difficulty, usi, shogihome | Difficulty Lv1〜Lv5 で過去の強さを選べるようにした。定義は DIFFICULTY_LEVELS 表に一本化 |
 | [ADR-0005](decisions/0005-history-archive.md) | 2026-11-29 | accepted | documentation | 開発履歴をこのアーカイブに記録する。AGENTS.md には参照だけを置く |
 | [ADR-0006](decisions/0006-lishogi-strength-measurement.md) | 2026-12-01 | accepted | difficulty, lishogi, matches | Difficulty の棋力を級・段の目安で示すため、相対ラダー＋Lishogi 実測の錨＋換算表の方式を採用 |
+| [ADR-0007](decisions/0007-property-based-testing.md) | 2026-12-02 | accepted | testing, board, mutation | ユニットテストにプロパティテストを段階導入する。ハーネスは外部クレートを使わず自前実装とし、効果は検出漏れ数で測る |
 
 ## 実験（experiments、却下を含む）
 
