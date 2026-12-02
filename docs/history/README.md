@@ -44,6 +44,7 @@
 | [EXP-0010](experiments/0010-round15-giving-check-extension.md) | 2026-11-29 | discarded | search, extensions | ラウンド15： 王手をかける側の延長はベンチ段階で爆発（終盤 depth 8 が 300 秒で終わらない）。対局に進まず却下 |
 | [EXP-0011](experiments/0011-lishogi-strength-estimation.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 棋力推定の実施記録（開始・途中経過）。ラダーの最終結果は EXP-0012 に続報 |
 | [EXP-0012](experiments/0012-ladder-final-results.md) | 2026-12-01 | follow-up | difficulty, lishogi, matches | 相対ラダーの最終結果： 隣接差は非単調（+95/+127/−58/+41）、合算 +204 に対し直接対戦は +76。60局では解像できず、総幅は直接対戦を主値にする |
+| [EXP-0013](experiments/0013-property-testing-phase1.md) | 2026-12-02 | kept | testing, board, mutation | プロパティテスト Phase 1（board）： 検出漏れ 139→118/802（新規検出21件・再発0件）。board の基準値を 118 に更新 |
 
 ## 教訓（lessons）
 
