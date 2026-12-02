@@ -948,6 +948,7 @@ pub fn perft(board: &mut Board, depth: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{board_after, check_playout, random_playout, usi_history};
 
     // why: SEEの土台として、利きの列挙が歩のような1マス駒と
     // 金のような1マス駒の両方で正しいことを固定する。
@@ -1023,6 +1024,114 @@ mod tests {
             board.unmake_move();
             assert_eq!(board.to_sfen(), before);
             assert_eq!(board.hash, hash);
+        }
+    }
+
+    // why: SFENの往復は具体例1局面でしか保証できていなかった。
+    // ランダム対局の全局面で往復が壊れないことを保証する
+    // （持ち駒・成り駒・手数が絡む局面を広く踏むため）。
+    #[test]
+    fn prop_sfen_roundtrip_on_random_playouts() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let sfen = board.to_sfen();
+                if Board::from_sfen(&sfen).to_sfen() != sfen {
+                    return Err(format!("SFEN往復が一致しない: {sfen}"));
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: make/unmake の復元は具体例・1手分でしか保証できて
+    // いなかった。ランダム対局の全局面で、全合法手について
+    // 指して戻すと局面とハッシュが復元することを保証する。
+    #[test]
+    fn prop_make_unmake_restores_on_random_playouts() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let before = board.to_sfen();
+                let hash = board.hash;
+                for m in board.legal_moves() {
+                    board.make_move(m);
+                    board.unmake_move();
+                    if board.to_sfen() != before || board.hash != hash {
+                        return Err(format!("make/unmake で復元しない: 手={}", move_to_usi(m)));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 複数手を進めてから全て戻す系列でも復元が崩れないことを
+    // 保証する（1手ごとの往復では見えない、undo情報の積み重ねの
+    // 破壊を検出するため）。失敗時は最小の手数に絞って報告する。
+    #[test]
+    fn prop_unmake_all_restores_startpos() {
+        for seed in 1..=8 {
+            let moves = random_playout(seed, 200);
+            for k in 1..=moves.len() {
+                let mut board = board_after(&moves[..k]);
+                for _ in 0..k {
+                    board.unmake_move();
+                }
+                assert_eq!(
+                    board.to_sfen(),
+                    STARTPOS_SFEN,
+                    "seed={seed} plies={k} moves={}",
+                    usi_history(&moves[..k])
+                );
+                assert_eq!(board.hash, Board::from_sfen(STARTPOS_SFEN).hash);
+            }
+        }
+    }
+
+    // why: 増分更新されるハッシュが、SFEN経由で一から計算した
+    // ハッシュと常に一致することを保証する（置換表の前提であり、
+    // 増分更新の取りこぼしは具体例では拾いきれないため）。
+    #[test]
+    fn prop_hash_matches_recompute_on_random_playouts() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let recomputed = Board::from_sfen(&board.to_sfen()).hash;
+                if board.hash != recomputed {
+                    return Err(format!(
+                        "ハッシュが再計算と一致しない: 増分={} 再計算={}",
+                        board.hash, recomputed
+                    ));
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 合法手は「指しても自玉が王手状態にならず、相手の玉を
+    // 取らない」ことを、ランダム対局の全局面で保証する。手生成の
+    // フィルタ漏れを、生成側とは独立に終端条件で検証するため。
+    #[test]
+    fn prop_legal_moves_are_sound_on_random_playouts() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let mover = board.turn;
+                for m in board.legal_moves() {
+                    board.make_move(m);
+                    let kings_ok = board.squares.iter().filter(|&&p| p == KING).count() == 1
+                        && board.squares.iter().filter(|&&p| p == -KING).count() == 1;
+                    let own_king_safe = !board.is_attacked(board.king_square(mover), -mover);
+                    board.unmake_move();
+                    if !kings_ok {
+                        return Err(format!("合法手で玉が消える: 手={}", move_to_usi(m)));
+                    }
+                    if !own_king_safe {
+                        return Err(format!(
+                            "合法手が自玉を王手状態に晒す: 手={}",
+                            move_to_usi(m)
+                        ));
+                    }
+                }
+                Ok(())
+            });
         }
     }
 

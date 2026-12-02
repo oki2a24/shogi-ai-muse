@@ -7,3 +7,5 @@ pub mod book;
 pub mod evaluate;
 pub mod nnue;
 pub mod search;
+#[cfg(test)]
+pub mod testutil;
