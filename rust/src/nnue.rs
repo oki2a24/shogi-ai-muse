@@ -293,9 +293,19 @@ impl Network {
     ///
     /// 出力勾配は ±GRAD_CLIP に切り取り、大きな誤差のサンプルが
     /// 一度に重みを壊して活性化を死なせることを防ぐ。
-    fn train_sample(&mut self, features: &[u32], target: f64, lr: f64) {
-        let (out, cache) = self.forward_cache(features);
+    pub fn train_sample(&mut self, features: &[u32], target: f64, lr: f64) {
+        let (out, _) = self.forward_cache(features);
         let g = (2.0 * (out - target) / (SCORE_SCALE * SCORE_SCALE)).clamp(-GRAD_CLIP, GRAD_CLIP);
+        self.train_sample_grad(features, g, lr);
+    }
+
+    /// 出力勾配を直接指定して1サンプル分の更新を行う。
+    ///
+    /// 差分損失（train_delta_pair）のように、目標値ではなく出力への
+    /// 勾配そのものを外から与えたい場合に使う。勾配の切り取りは
+    /// 呼び出し側の責任とする。
+    pub fn train_sample_grad(&mut self, features: &[u32], g: f64, lr: f64) {
+        let (_, cache) = self.forward_cache(features);
         let mut d2 = [0.0; HIDDEN];
         for j in 0..HIDDEN {
             if cache.h2_pre[j] > 0.0 {
@@ -338,6 +348,30 @@ impl Network {
                 row[j] -= lr * dx[half + j];
             }
         }
+    }
+
+    /// 親子局面ペアについて、評価差が目標差に近づくよう更新する。
+    ///
+    /// 探索は評価の絶対値だけでなく、1手前後の評価の差（差分）の
+    /// 一貫性にも依存する。水準の学習（train_sample）だけでは
+    /// 差分の振れが大きいまま残ることが測定で分かったため
+    /// （ADR-0011）、親局面と子局面の評価差そのものを損失にする。
+    /// 目標差は呼び出し側が与える（train.rs では手作り評価の差）。
+    /// 出力勾配は差分誤差から作り、子に +g・親に -g を与える。
+    /// weight は水準損失に対する相対的な重み。
+    pub fn train_delta_pair(
+        &mut self,
+        parent: &[u32],
+        child: &[u32],
+        delta_target: f64,
+        weight: f64,
+        lr: f64,
+    ) {
+        let d_pred = self.forward(child) - self.forward(parent);
+        let g = (weight * 2.0 * (d_pred - delta_target) / (SCORE_SCALE * SCORE_SCALE))
+            .clamp(-GRAD_CLIP, GRAD_CLIP);
+        self.train_sample_grad(child, g, lr);
+        self.train_sample_grad(parent, -g, lr);
     }
 
     /// 重みをJSONで保存する（Python版と互換の形式）。
@@ -832,5 +866,46 @@ mod tests {
         let features = extract_features(&board);
         let diff = (net.forward(&features) - loaded.forward(&features)).abs();
         assert!(diff < 0.01, "diff {diff}");
+    }
+
+    #[test]
+    fn train_sample_grad_zero_keeps_output() {
+        // why: 出力勾配0の更新は重みを動かさないはずである。差分学習の
+        // 土台（勾配を外から与える経路）が通常の学習と混線していない
+        // ことの確認。
+        let mut net = Network::new(3);
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let features = extract_features(&board);
+        let before = net.forward(&features);
+        net.train_sample_grad(&features, 0.0, 0.1);
+        let after = net.forward(&features);
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn train_delta_pair_reduces_delta_error() {
+        // why: 差分学習は親子局面の評価差を目標差へ寄せる仕組みであり、
+        // それが実際に勾配として働くことを確認する（ADR-0011 の対処が
+        // この学習に依存するため）。目標差は到達可能な値として現在値の
+        // 半分に置き、誤差が縮むことを見る。
+        let mut net = Network::new(42);
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let parent = extract_features(&board);
+        let m = board.parse_usi_move("7g7f");
+        board.make_move(m);
+        let child = extract_features(&board);
+        let d0 = net.forward(&child) - net.forward(&parent);
+        // 目標差は到達可能な値として現在値から30点ずらして置く。
+        let target = d0 + 30.0;
+        let err0 = (d0 - target).abs();
+        for _ in 0..1500 {
+            net.train_delta_pair(&parent, &child, target, 100.0, 0.03);
+        }
+        let d1 = net.forward(&child) - net.forward(&parent);
+        let err1 = (d1 - target).abs();
+        assert!(
+            err1 < err0 * 0.7,
+            "delta error {err0} -> {err1} (d {d0} -> {d1}, target {target})"
+        );
     }
 }
