@@ -30,6 +30,7 @@
 | [ADR-0008](decisions/0008-lishogi-stopping-rule.md) | 2026-12-02 | accepted | lishogi, matches | Lishogi 錨測定に段階制の打ち切りルールを設けた（受動は 2026-12-16 まで、能動策を挟み、2027-01-31 に到達度で評価を確定） |
 | [ADR-0009](decisions/0009-mac-sleep-handling.md) | 2026-12-02 | accepted | lishogi, matches | ADR-0008 の補完: Mac のスリープは対局中以外なら可とし、宣言した長期オフラインの日数だけ打ち切りを最大 +2 週間（2027-02-14 上限）ずらせる |
 | [ADR-0010](decisions/0010-nnue-retry-entry-conditions.md) | 2026-12-03 | accepted | nnue, evaluation, policy | NNUE の再挑戦は入口条件（頭打ちの合図・探索木ゲート・データ予算の事前決定）を満たしたときだけ独立ラウンドとして行う |
+| [ADR-0011](decisions/0011-nnue-tree-growth-countermeasure-design.md) | 2026-12-03 | accepted | nnue, evaluation, search, training | NNUE 再挑戦の対処案： 学習の前に既存 r13 重みで膨張を分解する診断（Phase 0）を置き、結果で探索側の再調整か学習の作り直しかに分岐する |
 
 ## 実験（experiments、却下を含む）
 
