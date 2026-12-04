@@ -53,6 +53,7 @@
 | [EXP-0014](experiments/0014-property-testing-phase2.md) | 2026-12-02 | kept | testing, evaluate, search, mutation | プロパティテスト Phase 2： evaluate 対称性は成立、search スコア不変性はデルタ剪定で不成立のため順列性に作り替え。検出漏れ evaluate 13→11/337、search 186→175/465 |
 | [EXP-0015](experiments/0015-round16-nnue-retry.md) | 2026-12-03 | discarded | nnue, evaluation, search, training | ラウンド16： NNUE 再挑戦。主因は評価の局所的なギザギザと特定し差分損失で探索木ゲートを通過したが、固定ノード選別 0–20 で却下 |
 | [EXP-0016](experiments/0016-staged-corpus-stage1.md) | 2026-12-04 | follow-up | nnue, evaluation, training, training-data | ADR-0012 Stage 1： コーパスを累計 99,932 局面へ拡大。ゲート 1.05、選別 4–16 と初めて勝利し 0–20 から脱却。採用せず Stage 2 へ継続 |
+| [EXP-0017](experiments/0017-staged-corpus-stage2.md) | 2026-12-04 | follow-up | nnue, evaluation, training, training-data, benchmarking | ADR-0012 Stage 2： 累計 1,069,767 局面。ゲート 0.94、選別 14–6 と初勝利も、300ms 本測定 7–13 で不採用。律速は木の大きさからノード単価（推論速度 0.7〜0.8 倍）へ移った |
 
 ## 教訓（lessons）
 
