@@ -31,6 +31,7 @@
 | [ADR-0009](decisions/0009-mac-sleep-handling.md) | 2026-12-02 | accepted | lishogi, matches | ADR-0008 の補完: Mac のスリープは対局中以外なら可とし、宣言した長期オフラインの日数だけ打ち切りを最大 +2 週間（2027-02-14 上限）ずらせる |
 | [ADR-0010](decisions/0010-nnue-retry-entry-conditions.md) | 2026-12-03 | accepted | nnue, evaluation, policy | NNUE の再挑戦は入口条件（頭打ちの合図・探索木ゲート・データ予算の事前決定）を満たしたときだけ独立ラウンドとして行う |
 | [ADR-0011](decisions/0011-nnue-tree-growth-countermeasure-design.md) | 2026-12-03 | accepted | nnue, evaluation, search, training | NNUE 再挑戦の対処案： 学習の前に既存 r13 重みで膨張を分解する診断（Phase 0）を置き、結果で探索側の再調整か学習の作り直しかに分岐する |
+| [ADR-0012](decisions/0012-staged-nnue-corpus-expansion.md) | 2026-12-04 | accepted | nnue, training-data, policy | NNUE コーパスの段階的拡大： ADR-0010 の条件 3 を段階式予算（累計 10 万→100 万→300 万局面）で満たし、各段階で測って継続を判断する。生成は Mac と VM で分担 |
 
 ## 実験（experiments、却下を含む）
 
