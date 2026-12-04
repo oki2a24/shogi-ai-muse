@@ -54,6 +54,7 @@
 | [EXP-0015](experiments/0015-round16-nnue-retry.md) | 2026-12-03 | discarded | nnue, evaluation, search, training | ラウンド16： NNUE 再挑戦。主因は評価の局所的なギザギザと特定し差分損失で探索木ゲートを通過したが、固定ノード選別 0–20 で却下 |
 | [EXP-0016](experiments/0016-staged-corpus-stage1.md) | 2026-12-04 | follow-up | nnue, evaluation, training, training-data | ADR-0012 Stage 1： コーパスを累計 99,932 局面へ拡大。ゲート 1.05、選別 4–16 と初めて勝利し 0–20 から脱却。採用せず Stage 2 へ継続 |
 | [EXP-0017](experiments/0017-staged-corpus-stage2.md) | 2026-12-04 | follow-up | nnue, evaluation, training, training-data, benchmarking | ADR-0012 Stage 2： 累計 1,069,767 局面。ゲート 0.94、選別 14–6 と初勝利も、300ms 本測定 7–13 で不採用。律速は木の大きさからノード単価（推論速度 0.7〜0.8 倍）へ移った |
+| [EXP-0018](experiments/0018-correction-accumulator-already-incremental.md) | 2026-12-04 | follow-up | nnue, evaluation, benchmarking | EXP-0017 の訂正： アキュムレータ増分更新は実装済みだった。残るノード単価は尾部の層（約 5,150 回の積和/ノード）であり、改善対象は尾部の量子化・ベクトル化 |
 
 ## 教訓（lessons）
 
