@@ -29,6 +29,23 @@ pub const INPUT_HALF: usize = BOARD_FEATURES + 32;
 pub const INPUT_DIM: usize = INPUT_HALF * 2;
 const GRAD_CLIP: f64 = 0.05;
 
+/// 量子化尾部でのアキュムレータの量子化スケール（2の冪）。
+///
+/// コーパス局面での実測ではアキュムレータは ±18 程度に収まる
+/// ため、1024 倍で i16 化すると最大でも上限の 6 割弱に収まる
+/// （EXP-0020 の測定）。
+const Q_ACC_SCALE: f32 = 1024.0;
+/// 量子化尾部での第1隠れ層（ReLU後）の量子化スケール（2の冪）。
+///
+/// 実測の最大は約 242 で、64 倍で i16 化すると最大約 15,500 と
+/// 上限の半分程度に収まる（EXP-0020 の測定）。
+const Q_H1_SCALE: f32 = 64.0;
+/// 量子化尾部での第2隠れ層（ReLU後）の量子化スケール（2の冪）。
+///
+/// 実測の最大は約 1,052 で、16 倍で i16 化すると最大約 16,800
+/// に収まる（EXP-0020 の測定）。
+const Q_H2_SCALE: f32 = 16.0;
+
 /// 駒の絶対値から特徴量用の種別番号を引く表。玉（8）は特徴にしない。
 const TYPE_INDEX: [i32; 15] = [-1, 0, 1, 2, 3, 4, 5, 6, -1, 7, 8, 9, 10, 11, 12];
 /// 持ち駒特徴の個数上限。HAND_TYPESの順（飛・角・金・銀・桂・香・歩）。
@@ -510,6 +527,9 @@ pub struct InferenceNet {
     b3: [f32; HIDDEN],
     w4: [f32; HIDDEN],
     b4: f32,
+    /// 量子化した尾部（有効化した場合のみ）。forward_acc が
+    /// こちらを使う。有効化しなければ従来の f32 計算のまま。
+    tail: Option<QuantTail>,
 }
 
 impl InferenceNet {
@@ -542,7 +562,19 @@ impl InferenceNet {
             b3: cast_arr(&net.b3),
             w4: cast_arr(&net.w4),
             b4: net.b4 as f32,
+            tail: None,
         }
+    }
+
+    /// 量子化した尾部を有効化する。
+    ///
+    /// 以後、forward_acc は尾部（128→32→32→1）を整数演算で
+    /// 計算する。アキュムレータ自体は f32 のまま維持し、尾部の
+    /// 入口で i16 へ量子化する（差分更新は既に安く、律速は尾部
+    /// の内積であるため。EXP-0018 / EXP-0020）。
+    pub fn enable_quantized_tail(&mut self) {
+        let tail = QuantTail::from_net(self);
+        self.tail = Some(tail);
     }
 
     /// 局面のアキュムレータをゼロから計算する。
@@ -598,7 +630,12 @@ impl InferenceNet {
     }
 
     /// アキュムレータから後段を計算し、先手視点の評価値を返す。
+    ///
+    /// 量子化した尾部が有効化されていれば整数演算で計算する。
     pub fn forward_acc(&self, acc: &[f32; L1 * 2]) -> f32 {
+        if let Some(tail) = &self.tail {
+            return tail.forward(acc);
+        }
         let mut h1 = [0.0f32; HIDDEN];
         for i in 0..HIDDEN {
             let mut sum = self.b2[i];
@@ -616,6 +653,121 @@ impl InferenceNet {
             out += self.w4[i] * sum.max(0.0);
         }
         out
+    }
+}
+
+/// 量子化した尾部（128→32→32→1 の整数演算版）。
+///
+/// 重みは i8、活性化は i16 で持ち、内積は i32 に蓄積する。
+/// スケールは、重みについては層ごとの最大絶対値から変換時に
+/// 決め（127 を最大絶対値に割り当てる）、活性化については
+/// コーパス局面での実測範囲から決めた 2 の冪（Q_ACC_SCALE 等）
+/// を使う。範囲を超える値は飽和クランプで i16 に収める
+/// （ReLU の発散への対処。EXP-0020 の設計）。
+struct QuantTail {
+    /// 第2層の重み（i8、128→32）。
+    w2: Vec<[i8; L1 * 2]>,
+    /// 第2層のバイアス（アキュムレータと重みのスケール込み、i32）。
+    b2: [i32; HIDDEN],
+    /// 第3層の重み（i8、32→32）。
+    w3: Vec<[i8; HIDDEN]>,
+    /// 第3層のバイアス（第1隠れ層と重みのスケール込み、i32）。
+    b3: [i32; HIDDEN],
+    /// 出力層の重み（i8、32→1）。
+    w4: [i8; HIDDEN],
+    /// 出力層のバイアス（量子化せず f32 のまま）。
+    b4: f32,
+    /// 第2層の内積結果を第1隠れ層の量子化単位へ戻す倍率。
+    inv_h1: f32,
+    /// 第3層の内積結果を第2隠れ層の量子化単位へ戻す倍率。
+    inv_h2: f32,
+    /// 出力層の内積結果を評価値の単位へ戻す倍率。
+    out_scale: f32,
+}
+
+impl QuantTail {
+    /// 推論用ネットワーク（f32）の尾部を量子化して作る。
+    fn from_net(net: &InferenceNet) -> QuantTail {
+        fn weight_scale<const N: usize>(rows: &[[f32; N]]) -> f32 {
+            let max_abs = rows
+                .iter()
+                .flat_map(|r| r.iter())
+                .map(|v| v.abs())
+                .fold(0.0f32, |a, b| a.max(b));
+            if max_abs > 0.0 {
+                127.0 / max_abs
+            } else {
+                1.0
+            }
+        }
+        fn quantize<const N: usize>(rows: &[[f32; N]], scale: f32) -> Vec<[i8; N]> {
+            rows.iter()
+                .map(|row| {
+                    let mut out = [0i8; N];
+                    for (i, v) in row.iter().enumerate() {
+                        out[i] = (v * scale).round().clamp(-127.0, 127.0) as i8;
+                    }
+                    out
+                })
+                .collect()
+        }
+        fn quantize_bias(values: &[f32; HIDDEN], scale: f32) -> [i32; HIDDEN] {
+            let mut out = [0i32; HIDDEN];
+            for (i, v) in values.iter().enumerate() {
+                out[i] = (v * scale).round().clamp(-2.0e9, 2.0e9) as i32;
+            }
+            out
+        }
+        let s_w2 = weight_scale(&net.w2);
+        let s_w3 = weight_scale(&net.w3);
+        let s_w4 = weight_scale(std::slice::from_ref(&net.w4));
+        let w4_rows = quantize(std::slice::from_ref(&net.w4), s_w4);
+        QuantTail {
+            w2: quantize(&net.w2, s_w2),
+            b2: quantize_bias(&net.b2, Q_ACC_SCALE * s_w2),
+            w3: quantize(&net.w3, s_w3),
+            b3: quantize_bias(&net.b3, Q_H1_SCALE * s_w3),
+            w4: w4_rows[0],
+            b4: net.b4,
+            inv_h1: Q_H1_SCALE / (Q_ACC_SCALE * s_w2),
+            inv_h2: Q_H2_SCALE / (Q_H1_SCALE * s_w3),
+            out_scale: 1.0 / (Q_H2_SCALE * s_w4),
+        }
+    }
+
+    /// アキュムレータ（f32）から尾部を整数演算で計算し、
+    /// 先手視点の評価値を返す。
+    ///
+    /// 層間の再量子化は、倍率が正のため ReLU と可換であることを
+    /// 使って「内積→倍率で戻して丸め→0〜i16上限でクランプ」の
+    /// 順で行う。内積のループは分岐のない単純な形に保ち、
+    /// コンパイラの自動ベクトル化が効くようにする。
+    fn forward(&self, acc: &[f32; L1 * 2]) -> f32 {
+        let mut aq = [0i16; L1 * 2];
+        for k in 0..L1 * 2 {
+            aq[k] = (acc[k] * Q_ACC_SCALE).round().clamp(-32768.0, 32767.0) as i16;
+        }
+        let mut h1 = [0i16; HIDDEN];
+        for i in 0..HIDDEN {
+            let mut sum = self.b2[i];
+            for k in 0..L1 * 2 {
+                sum += self.w2[i][k] as i32 * aq[k] as i32;
+            }
+            h1[i] = (sum as f32 * self.inv_h1).round().clamp(0.0, 32767.0) as i16;
+        }
+        let mut h2 = [0i16; HIDDEN];
+        for i in 0..HIDDEN {
+            let mut sum = self.b3[i];
+            for k in 0..HIDDEN {
+                sum += self.w3[i][k] as i32 * h1[k] as i32;
+            }
+            h2[i] = (sum as f32 * self.inv_h2).round().clamp(0.0, 32767.0) as i16;
+        }
+        let mut sum = 0i32;
+        for k in 0..HIDDEN {
+            sum += self.w4[k] as i32 * h2[k] as i32;
+        }
+        self.b4 + sum as f32 * self.out_scale
     }
 }
 
@@ -907,5 +1059,68 @@ mod tests {
             err1 < err0 * 0.7,
             "delta error {err0} -> {err1} (d {d0} -> {d1}, target {target})"
         );
+    }
+
+    #[test]
+    fn quantized_tail_zero_network_outputs_bias() {
+        // why: 全重みが0のネットでは、量子化した尾部でも出力は
+        // バイアスb4そのものになるはずである。量子化の変換が
+        // ゼロをゼロに写すことの確認。
+        let mut net = Network::new(0);
+        for row in net.w1.iter_mut() {
+            *row = [0.0; L1];
+        }
+        for row in net.w2.iter_mut() {
+            *row = [0.0; L1 * 2];
+        }
+        for row in net.w3.iter_mut() {
+            *row = [0.0; HIDDEN];
+        }
+        net.w4 = [0.0; HIDDEN];
+        net.b4 = 123.0;
+        let mut infer = InferenceNet::from_network(&net);
+        infer.enable_quantized_tail();
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let acc = infer.accumulate(&board);
+        assert_eq!(infer.forward_acc(&acc), 123.0);
+    }
+
+    #[test]
+    fn quantized_tail_close_to_f32() {
+        // why: 量子化は近似であるため、f32版と完全一致はしないが、
+        // 評価値の物差し（歩=約100）に対して誤差が十分小さいことが
+        // 尾部量子化の契約である。複数の局面で上限以内を確認する。
+        let net = Network::new(42);
+        let plain = InferenceNet::from_network(&net);
+        let mut quant = InferenceNet::from_network(&net);
+        quant.enable_quantized_tail();
+        let sfens = [
+            STARTPOS_SFEN,
+            "lnsgkgsnl/7b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
+            "ln1gkgsnl/1r5b1/pp1pppppp/2p3P2/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL w - 1",
+            "4k4/1S4S2/6G2/9/9/9/9/9/4K4 b GS 1",
+        ];
+        for sfen in sfens {
+            let board = Board::from_sfen(sfen);
+            let acc = plain.accumulate(&board);
+            let diff = (plain.forward_acc(&acc) - quant.forward_acc(&acc)).abs();
+            assert!(diff < 25.0, "sfen {sfen}: diff {diff}");
+        }
+    }
+
+    #[test]
+    fn quantized_tail_saturates_without_panic() {
+        // why: 探索中のアキュムレータが想定範囲を超える値を含んでも、
+        // 量子化の飽和クランプで有限の評価値が返るはずである
+        // （ReLUの発散と範囲外の入力への対処）。
+        let net = Network::new(42);
+        let mut quant = InferenceNet::from_network(&net);
+        quant.enable_quantized_tail();
+        let mut acc = [0.0f32; L1 * 2];
+        for (i, v) in acc.iter_mut().enumerate() {
+            *v = if i % 2 == 0 { 1.0e6 } else { -1.0e6 };
+        }
+        let out = quant.forward_acc(&acc);
+        assert!(out.is_finite(), "out {out}");
     }
 }
