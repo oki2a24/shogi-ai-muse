@@ -276,7 +276,9 @@ fn main() {
         match tokens[0] {
             "quit" => break,
             "usi" => {
-                writeln!(out, "id name shogi-ai-rs").unwrap();
+                // ビルド識別子（git ハッシュ）を含め、どのビルドが
+                // 動いているか判別できるようにする。
+                writeln!(out, "id name shogi-ai-rs ({})", env!("SHOGI_BUILD_ID")).unwrap();
                 writeln!(out, "id author Muse").unwrap();
                 // 選択肢は段階表（DIFFICULTY_LEVELS）から生成する。
                 // 段階が増えても、この行は変更しなくてよい。
