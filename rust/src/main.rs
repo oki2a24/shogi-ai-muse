@@ -51,11 +51,18 @@ impl Engine {
     /// なければ手作り評価を使う。探索順は環境変数
     /// SHOGI_NNUE_WEIGHTS、カレントディレクトリ、実行ファイルの
     /// 隣の nnue_weights.json の順。
+    ///
+    /// 環境変数 SHOGI_NNUE_QUANT=1 があれば、推論の尾部を
+    /// 量子化した整数演算で計算する（EXP-0020 の速度検証用）。
     fn new() -> Engine {
         let mut searcher = Searcher::default();
         if let Some(path) = find_nnue_weights() {
             if let Ok(net) = Network::load(&path) {
-                searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(&net))));
+                let mut infer = InferenceNet::from_network(&net);
+                if std::env::var("SHOGI_NNUE_QUANT").is_ok_and(|v| v == "1") {
+                    infer.enable_quantized_tail();
+                }
+                searcher.set_evaluator(Evaluator::Nnue(Box::new(infer)));
             }
         }
         Engine {
