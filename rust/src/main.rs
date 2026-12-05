@@ -42,6 +42,22 @@ struct Engine {
     /// usinewgame で探索器を作り直しても段階が戻らないよう、
     /// 探索器とは別に保持して再適用する。
     difficulty: i32,
+    /// 起動時に読み込めたNNUEの重み（あれば）。
+    ///
+    /// Difficulty に応じて評価器を作り直すために保持する。
+    network: Option<Network>,
+    /// 起動時に SHOGI_NNUE_QUANT=1 が指定されていたか。
+    startup_quant: bool,
+}
+
+/// Difficulty の段階に対して量子化尾部を使うかどうか。
+///
+/// 最終段階（Lv6）は量子化NNUEそのものが採用構成なので、
+/// 重みが読み込めていれば常に量子化を使う。それ以外の段階は
+/// 起動時の指定に従う（従来どおり、環境変数があれば量子化、
+/// なければf32のNNUE）。
+fn use_quantized_tail(level: i32, startup_quant: bool) -> bool {
+    level >= difficulty_count() || startup_quant
 }
 
 impl Engine {
@@ -52,23 +68,36 @@ impl Engine {
     /// SHOGI_NNUE_WEIGHTS、カレントディレクトリ、実行ファイルの
     /// 隣の nnue_weights.json の順。
     ///
-    /// 環境変数 SHOGI_NNUE_QUANT=1 があれば、推論の尾部を
-    /// 量子化した整数演算で計算する（EXP-0020 の速度検証用）。
+    /// 既定の段階は最終段階（Lv6）で、重みがあれば量子化NNUEが
+    /// 評価器になる。環境変数 SHOGI_NNUE_QUANT=1 は、それ以外の
+    /// 段階でも量子化尾部を使う指定として残る（EXP-0020）。
     fn new() -> Engine {
-        let mut searcher = Searcher::default();
-        if let Some(path) = find_nnue_weights() {
-            if let Ok(net) = Network::load(&path) {
-                let mut infer = InferenceNet::from_network(&net);
-                if std::env::var("SHOGI_NNUE_QUANT").is_ok_and(|v| v == "1") {
-                    infer.enable_quantized_tail();
-                }
-                searcher.set_evaluator(Evaluator::Nnue(Box::new(infer)));
-            }
-        }
-        Engine {
+        let startup_quant = std::env::var("SHOGI_NNUE_QUANT").is_ok_and(|v| v == "1");
+        let network = find_nnue_weights().and_then(|path| Network::load(&path).ok());
+        let mut engine = Engine {
             board: Board::from_sfen(STARTPOS_SFEN),
-            searcher,
+            searcher: Searcher::default(),
             difficulty: difficulty_count(),
+            network,
+            startup_quant,
+        };
+        engine.refresh_evaluator();
+        engine
+    }
+
+    /// 現在の Difficulty に合わせて評価器を選び直す。
+    ///
+    /// 重みが読み込めていればNNUE評価器を設定し、量子化尾部を
+    /// 使うかは use_quantized_tail の規則で決める。重みがなければ
+    /// 手作り評価のままにする。
+    fn refresh_evaluator(&mut self) {
+        if let Some(net) = &self.network {
+            let mut infer = InferenceNet::from_network(net);
+            if use_quantized_tail(self.difficulty, self.startup_quant) {
+                infer.enable_quantized_tail();
+            }
+            self.searcher
+                .set_evaluator(Evaluator::Nnue(Box::new(infer)));
         }
     }
 
@@ -88,6 +117,7 @@ impl Engine {
             {
                 self.difficulty = level.clamp(1, difficulty_count());
                 self.searcher.apply_difficulty(self.difficulty);
+                self.refresh_evaluator();
             }
         }
     }
@@ -216,6 +246,7 @@ fn main() {
                 engine = Engine::new();
                 engine.difficulty = difficulty;
                 engine.searcher.apply_difficulty(difficulty);
+                engine.refresh_evaluator();
             }
             "setoption" => engine.set_option(&tokens),
             "position" => engine.set_position(&tokens),
@@ -230,5 +261,23 @@ fn main() {
             _ => {}
         }
         out.flush().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // why: Lv6（最終段階）は量子化NNUEそのものが採用構成であり、
+    // 環境変数がなくても量子化を選ばなければならない。それ以外の
+    // 段階は起動時指定に従う従来の規則を保つ。
+    #[test]
+    fn quantized_tail_selection_follows_level() {
+        let top = difficulty_count();
+        assert!(use_quantized_tail(top, false));
+        assert!(use_quantized_tail(top, true));
+        assert!(!use_quantized_tail(top - 1, false));
+        assert!(use_quantized_tail(top - 1, true));
+        assert!(!use_quantized_tail(1, false));
     }
 }

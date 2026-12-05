@@ -125,6 +125,16 @@ pub static DIFFICULTY_LEVELS: &[SearchConfig] = &[
         demote_losing_captures: true,
         ..SearchConfig::BASE
     },
+    // Lv6: 量子化NNUE評価（Stage 3の重み、EXP-0020で採用）。
+    // 探索の構成はLv5と同じで、評価器の切り替えはmain.rs側が
+    // 行う（重みが読み込めた場合のみ。なければLv5と同じ挙動）。
+    SearchConfig {
+        use_nmp: true,
+        use_lmr: true,
+        use_see_ordering: true,
+        demote_losing_captures: true,
+        ..SearchConfig::BASE
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -854,6 +864,15 @@ mod tests {
     fn difficulty_level_is_clamped() {
         assert_eq!(difficulty_config(0), difficulty_config(1));
         assert_eq!(difficulty_config(99), difficulty_config(difficulty_count()));
+    }
+
+    // why: Lv6は評価器だけがLv5と違い、探索の構成は同一である
+    // （EXP-0020の採用構成）。段階表の側でこの同値が崩れると、
+    // Lv6の再現性が失われるため固定する。
+    #[test]
+    fn difficulty_lv6_search_config_equals_lv5() {
+        assert_eq!(difficulty_count(), 6);
+        assert_eq!(difficulty_config(6), difficulty_config(5));
     }
 
     // why: apply_difficulty は USI の Difficulty 指定を探索器へ
