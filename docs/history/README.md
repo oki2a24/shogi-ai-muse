@@ -29,11 +29,12 @@
 | [ADR-0007](decisions/0007-property-based-testing.md) | 2026-12-02 | accepted | testing, board, mutation | ユニットテストにプロパティテストを段階導入する。ハーネスは外部クレートを使わず自前実装とし、効果は検出漏れ数で測る |
 | [ADR-0008](decisions/0008-lishogi-stopping-rule.md) | 2026-12-02 | accepted | lishogi, matches | Lishogi 錨測定に段階制の打ち切りルールを設けた（受動は 2026-12-16 まで、能動策を挟み、2027-01-31 に到達度で評価を確定） |
 | [ADR-0009](decisions/0009-mac-sleep-handling.md) | 2026-12-02 | accepted | lishogi, matches | ADR-0008 の補完: Mac のスリープは対局中以外なら可とし、宣言した長期オフラインの日数だけ打ち切りを最大 +2 週間（2027-02-14 上限）ずらせる |
-| [ADR-0010](decisions/0010-nnue-retry-entry-conditions.md) | 2026-12-03 | accepted | nnue, evaluation, policy | NNUE の再挑戦は入口条件（頭打ちの合図・探索木ゲート・データ予算の事前決定）を満たしたときだけ独立ラウンドとして行う |
+| [ADR-0010](decisions/0010-nnue-retry-entry-conditions.md) | 2026-12-03 | superseded by ADR-0015 | nnue, evaluation, policy | NNUE の再挑戦は入口条件（頭打ちの合図・探索木ゲート・データ予算の事前決定）を満たしたときだけ独立ラウンドとして行う |
 | [ADR-0011](decisions/0011-nnue-tree-growth-countermeasure-design.md) | 2026-12-03 | accepted | nnue, evaluation, search, training | NNUE 再挑戦の対処案： 学習の前に既存 r13 重みで膨張を分解する診断（Phase 0）を置き、結果で探索側の再調整か学習の作り直しかに分岐する |
 | [ADR-0012](decisions/0012-staged-nnue-corpus-expansion.md) | 2026-12-04 | accepted | nnue, training-data, policy | NNUE コーパスの段階的拡大： ADR-0010 の条件 3 を段階式予算（累計 10 万→100 万→300 万局面）で満たし、各段階で測って継続を判断する。生成は Mac と VM で分担 |
 | [ADR-0013](decisions/0013-keep-lishogi-bot-engine-until-anchor-ends.md) | 2026-12-05 | accepted | lishogi, measurement, policy | Lishogi ボットのエンジンは錨測定の終了まで現状（重みなし・実質 Lv5 相当）に固定する。Lv6 採用（EXP-0020）を受けても測定対象を途中で変えない |
 | [ADR-0014](decisions/0014-adopted-weights-in-repo.md) | 2026-12-05 | accepted | difficulty, nnue, distribution, policy | 採用されたNNUE重みは段階別ファイル名（weights/nnue_weights_lv<N>.json）でリポジトリに置く。段階定義が評価器と重みファイル名を持ち、旧汎用名 nnue_weights.json は廃止 |
+| [ADR-0015](decisions/0015-close-nnue-retry-framework.md) | 2026-12-05 | accepted | nnue, policy | NNUE 再挑戦の入口条件枠組み（ADR-0010）を閉じる。NNUE が Lv6 として採用され役目を終えたため。以後の NNUE 改善は通常の強さラウンドとして扱う |
 
 ## 実験（experiments、却下を含む）
 
