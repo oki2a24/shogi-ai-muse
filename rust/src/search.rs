@@ -84,56 +84,95 @@ impl SearchConfig {
     };
 }
 
+/// 段階に紐付く評価器の種類。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LevelEvaluator {
+    /// 手作り評価（evaluate.rs）。
+    Handcrafted,
+    /// 量子化NNUE評価。重みファイル名を持ち、エンジンは
+    /// 実行ファイルの隣（またはカレントディレクトリ）から
+    /// その名前のファイルを探す。見つからなければ手作り
+    /// 評価にフォールバックする。採用された重みは
+    /// リポジトリの weights/ に同じ名前で置く（ADR-0014）。
+    QuantizedNnue(&'static str),
+}
+
+/// 強さの段階の定義。探索の構成と評価器の組が、その段階の
+/// 凍結された構成である。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DifficultyLevel {
+    pub search: SearchConfig,
+    pub evaluator: LevelEvaluator,
+}
+
 /// Difficulty の段階定義。添字+1がレベル（Lv1〜）に対応する。
 /// 段階の定義はこの表が唯一の置き場所で、USI の選択肢もここから
 /// 生成する。
 ///
 /// 段階はこのエンジンが強くなってきた歴史に1つずつ対応する。
 /// 方針: 新しい最強構成を採用したら、既存の行は変更せず、末尾に
-/// 1行追加して次のレベルにする。行は BASE からの上書きで書くため、
-/// その段階で何が加わったかが行から読み取れる。全項目を指定する
-/// 行でも `..SearchConfig::BASE` を省かない（表記の統一と、将来
-/// 項目が増えたときに BASE の値を引き継ぐため）。そのため
+/// 1行追加して次のレベルにする。探索の構成は BASE からの上書きで
+/// 書くため、その段階で何が加わったかが行から読み取れる。全項目を
+/// 指定する行でも `..SearchConfig::BASE` を省かない（表記の統一と、
+/// 将来項目が増えたときに BASE の値を引き継ぐため）。そのため
 /// needless_update の警告は意図的に抑止する。
 #[allow(clippy::needless_update)]
-pub static DIFFICULTY_LEVELS: &[SearchConfig] = &[
+pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
     // Lv1: 初期構成（並び替えはMVV-LVA、剪定なし）
-    SearchConfig::BASE,
+    DifficultyLevel {
+        search: SearchConfig::BASE,
+        evaluator: LevelEvaluator::Handcrafted,
+    },
     // Lv2: ヌルムーブ剪定を追加
-    SearchConfig {
-        use_nmp: true,
-        ..SearchConfig::BASE
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::Handcrafted,
     },
     // Lv3: LMR（後期手削減）を追加
-    SearchConfig {
-        use_nmp: true,
-        use_lmr: true,
-        ..SearchConfig::BASE
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::Handcrafted,
     },
     // Lv4: 取る手の並び替えにSEEを導入
-    SearchConfig {
-        use_nmp: true,
-        use_lmr: true,
-        use_see_ordering: true,
-        ..SearchConfig::BASE
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::Handcrafted,
     },
-    // Lv5: SEEが負の取る手の格下げを追加（現在の最強構成）
-    SearchConfig {
-        use_nmp: true,
-        use_lmr: true,
-        use_see_ordering: true,
-        demote_losing_captures: true,
-        ..SearchConfig::BASE
+    // Lv5: SEEが負の取る手の格下げを追加（手作り評価の最強構成）
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::Handcrafted,
     },
     // Lv6: 量子化NNUE評価（Stage 3の重み、EXP-0020で採用）。
-    // 探索の構成はLv5と同じで、評価器の切り替えはmain.rs側が
-    // 行う（重みが読み込めた場合のみ。なければLv5と同じ挙動）。
-    SearchConfig {
-        use_nmp: true,
-        use_lmr: true,
-        use_see_ordering: true,
-        demote_losing_captures: true,
-        ..SearchConfig::BASE
+    // 探索の構成はLv5と同じ。重みファイルが読み込めない場合は
+    // 手作り評価にフォールバックし、Lv5と同じ挙動になる。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv6.json"),
     },
 ];
 
@@ -142,11 +181,17 @@ pub fn difficulty_count() -> i32 {
     DIFFICULTY_LEVELS.len() as i32
 }
 
+/// レベルに対応する段階定義を返す。
+/// 範囲外のレベルは最も近い段階に丸める。
+pub fn difficulty_level(level: i32) -> DifficultyLevel {
+    let idx = (level.clamp(1, difficulty_count()) - 1) as usize;
+    DIFFICULTY_LEVELS[idx]
+}
+
 /// レベルに対応する探索の構成を返す。
 /// 範囲外のレベルは最も近い段階に丸める。
 pub fn difficulty_config(level: i32) -> SearchConfig {
-    let idx = (level.clamp(1, difficulty_count()) - 1) as usize;
-    DIFFICULTY_LEVELS[idx]
+    difficulty_level(level).search
 }
 
 /// 探索器。局面を渡して最善手と評価値を得る。
@@ -873,6 +918,23 @@ mod tests {
     fn difficulty_lv6_search_config_equals_lv5() {
         assert_eq!(difficulty_count(), 6);
         assert_eq!(difficulty_config(6), difficulty_config(5));
+        assert_eq!(
+            difficulty_level(6).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv6.json")
+        );
+        assert_eq!(difficulty_level(5).evaluator, LevelEvaluator::Handcrafted);
+    }
+
+    // why: NNUE段階の重みファイル名がレベルと1対1で対応しないと、
+    // 別の段階の重みで指してしまい、凍結したはずの過去の強さが
+    // 静かに変わる（ADR-0014）。命名規則を機械的に固定する。
+    #[test]
+    fn nnue_weights_filename_matches_level() {
+        for (i, level) in DIFFICULTY_LEVELS.iter().enumerate() {
+            if let LevelEvaluator::QuantizedNnue(name) = level.evaluator {
+                assert_eq!(name, format!("nnue_weights_lv{}.json", i + 1));
+            }
+        }
     }
 
     // why: apply_difficulty は USI の Difficulty 指定を探索器へ

@@ -6,25 +6,23 @@ use std::io::{BufRead, Write};
 
 use shogi_ai_rs::board::{self, move_to_usi, Board, STARTPOS_SFEN};
 use shogi_ai_rs::nnue::{InferenceNet, Network};
-use shogi_ai_rs::search::{difficulty_count, Evaluator, Searcher};
+use shogi_ai_rs::search::{
+    difficulty_count, difficulty_level, Evaluator, LevelEvaluator, Searcher,
+};
 use shogi_ai_rs::{book, evaluate};
 
 const DEFAULT_DEPTH: i32 = 30;
 
-/// NNUEの重みファイルの場所を探し、最初に見つかったパスを返す。
-fn find_nnue_weights() -> Option<String> {
-    if let Ok(path) = std::env::var("SHOGI_NNUE_WEIGHTS") {
-        if std::path::Path::new(&path).exists() {
-            return Some(path);
-        }
-    }
-    let local = "nnue_weights.json";
-    if std::path::Path::new(local).exists() {
-        return Some(local.to_string());
+/// 指定された名前の重みファイルを探し、最初に見つかったパスを返す。
+///
+/// 探索順はカレントディレクトリ、実行ファイルの隣の順。
+fn find_weights_file(filename: &str) -> Option<String> {
+    if std::path::Path::new(filename).exists() {
+        return Some(filename.to_string());
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let beside = dir.join("nnue_weights.json");
+            let beside = dir.join(filename);
             if beside.exists() {
                 return Some(beside.to_string_lossy().into_owned());
             }
@@ -42,22 +40,21 @@ struct Engine {
     /// usinewgame で探索器を作り直しても段階が戻らないよう、
     /// 探索器とは別に保持して再適用する。
     difficulty: i32,
-    /// 起動時に読み込めたNNUEの重み（あれば）。
-    ///
-    /// Difficulty に応じて評価器を作り直すために保持する。
-    network: Option<Network>,
     /// NNUE評価器の使い方の指定（環境変数 SHOGI_NNUE_MODE）。
     nnue_mode: NnueMode,
 }
 
 /// NNUE評価器の使い方の指定。
 ///
-/// 既定（Auto）では Difficulty の段階で評価器が決まる。
-/// 最終段階だけが量子化NNUEで、それ以外の段階は重み
-/// ファイルがあっても手作り評価を使う。過去の強さを
+/// 既定（Auto）では Difficulty の段階定義が評価器を決める。
+/// NNUE段階はその段階専用の重みファイル（nnue_weights_lv<N>.json）
+/// が読み込めた場合に量子化NNUEになり、手作り評価の段階は
+/// 重みファイルがあっても手作り評価のままである。過去の強さを
 /// ファイルの移動なしにいつでも選べるようにするためである。
 /// Quant / F32 / Off は計測用の上書きで、段階によらず
-/// 量子化NNUE / f32 NNUE / 手作り評価を強制する。
+/// 量子化NNUE / f32 NNUE / 手作り評価を強制する。手作り評価の
+/// 段階でNNUEを強制する場合は、重みの場所を環境変数
+/// SHOGI_NNUE_WEIGHTS で明示する必要がある。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NnueMode {
     Auto,
@@ -89,37 +86,38 @@ enum EvaluatorKind {
     NnueQuant,
 }
 
-/// 段階・重みの有無・指定から、使う評価器の種類を決める。
-fn select_evaluator(level: i32, has_weights: bool, mode: NnueMode) -> EvaluatorKind {
+/// 段階の評価器定義・重みの有無・指定から、使う評価器の種類を決める。
+fn select_evaluator(
+    level_evaluator: LevelEvaluator,
+    has_weights: bool,
+    mode: NnueMode,
+) -> EvaluatorKind {
     if !has_weights || mode == NnueMode::Off {
         return EvaluatorKind::Handcrafted;
     }
     match mode {
         NnueMode::Quant => EvaluatorKind::NnueQuant,
         NnueMode::F32 => EvaluatorKind::NnueF32,
-        NnueMode::Auto if level >= difficulty_count() => EvaluatorKind::NnueQuant,
-        _ => EvaluatorKind::Handcrafted,
+        NnueMode::Auto => match level_evaluator {
+            LevelEvaluator::QuantizedNnue(_) => EvaluatorKind::NnueQuant,
+            LevelEvaluator::Handcrafted => EvaluatorKind::Handcrafted,
+        },
+        NnueMode::Off => EvaluatorKind::Handcrafted,
     }
 }
 
 impl Engine {
     /// 初期局面と探索器を用意する。
     ///
-    /// NNUEの重みファイルの探索順は環境変数
-    /// SHOGI_NNUE_WEIGHTS、カレントディレクトリ、実行ファイルの
-    /// 隣の nnue_weights.json の順。重みが見つかっても、既定では
-    /// 最終段階（Lv6）でのみ量子化NNUEが評価器になり、それ以外の
-    /// 段階は手作り評価のままである（過去の強さの再現）。
-    /// 環境変数 SHOGI_NNUE_MODE による上書きは計測用。
+    /// 既定の段階は最終段階で、評価器は段階定義に従う
+    /// （refresh_evaluator 参照）。環境変数 SHOGI_NNUE_MODE
+    /// による上書きは計測用。
     fn new() -> Engine {
-        let nnue_mode = nnue_mode_from_env();
-        let network = find_nnue_weights().and_then(|path| Network::load(&path).ok());
         let mut engine = Engine {
             board: Board::from_sfen(STARTPOS_SFEN),
             searcher: Searcher::default(),
             difficulty: difficulty_count(),
-            network,
-            nnue_mode,
+            nnue_mode: nnue_mode_from_env(),
         };
         engine.refresh_evaluator();
         engine
@@ -127,15 +125,24 @@ impl Engine {
 
     /// 現在の Difficulty に合わせて評価器を選び直す。
     ///
-    /// 既定では最終段階だけが量子化NNUEで、それ以外の段階は
-    /// 重みファイルがあっても手作り評価を使う。環境変数の
-    /// 上書きがある場合はそちらに従う。
+    /// NNUE段階では、その段階専用の重みファイルをカレント
+    /// ディレクトリ、実行ファイルの隣の順に探す。環境変数
+    /// SHOGI_NNUE_WEIGHTS があれば、段階によらずそのファイルを
+    /// 重みとして使う（計測用の上書き）。重みが読み込めない
+    /// 場合は手作り評価にフォールバックする。
     fn refresh_evaluator(&mut self) {
-        let kind = select_evaluator(self.difficulty, self.network.is_some(), self.nnue_mode);
-        if let (Some(net), EvaluatorKind::NnueF32 | EvaluatorKind::NnueQuant) =
-            (&self.network, kind)
-        {
-            let mut infer = InferenceNet::from_network(net);
+        let level_evaluator = difficulty_level(self.difficulty).evaluator;
+        let path = match std::env::var("SHOGI_NNUE_WEIGHTS") {
+            Ok(p) if std::path::Path::new(&p).exists() => Some(p),
+            _ => match level_evaluator {
+                LevelEvaluator::QuantizedNnue(name) => find_weights_file(name),
+                LevelEvaluator::Handcrafted => None,
+            },
+        };
+        let network = path.and_then(|p| Network::load(&p).ok());
+        let kind = select_evaluator(level_evaluator, network.is_some(), self.nnue_mode);
+        if let (Some(net), EvaluatorKind::NnueF32 | EvaluatorKind::NnueQuant) = (network, kind) {
+            let mut infer = InferenceNet::from_network(&net);
             if kind == EvaluatorKind::NnueQuant {
                 infer.enable_quantized_tail();
             }
@@ -314,46 +321,44 @@ mod tests {
     use super::*;
 
     // why: Difficulty の目的は過去の強さをいつでも選べることであり、
-    // 重みファイルの有無で下位段階の評価器が変わってはならない。
-    // 最終段階だけが量子化NNUEで、重みがなければ手作り評価に
-    // 落ちる。計測用の上書き（quant/f32/off）は段階によらず効く。
+    // 重みファイルの有無で手作り評価の段階の評価器が変わっては
+    // ならない。NNUE段階は重みが読み込めた場合にのみ量子化NNUEに
+    // なり、なければ手作り評価に落ちる。計測用の上書き
+    // （quant/f32/off）は段階によらず効く。
     #[test]
     fn evaluator_selection_follows_level() {
-        let top = difficulty_count();
-        // 既定（Auto）: 下位段階は重みがあっても手作り評価。
+        let hand = LevelEvaluator::Handcrafted;
+        let nnue = LevelEvaluator::QuantizedNnue("nnue_weights_lv6.json");
+        // 既定（Auto）: 手作り評価の段階は重みがあっても手作り評価。
         assert_eq!(
-            select_evaluator(1, true, NnueMode::Auto),
+            select_evaluator(hand, true, NnueMode::Auto),
             EvaluatorKind::Handcrafted
         );
+        // NNUE段階は重みがあれば量子化NNUE、なければ手作り評価。
         assert_eq!(
-            select_evaluator(top - 1, true, NnueMode::Auto),
-            EvaluatorKind::Handcrafted
-        );
-        // 最終段階は重みがあれば量子化NNUE、なければ手作り評価。
-        assert_eq!(
-            select_evaluator(top, true, NnueMode::Auto),
+            select_evaluator(nnue, true, NnueMode::Auto),
             EvaluatorKind::NnueQuant
         );
         assert_eq!(
-            select_evaluator(top, false, NnueMode::Auto),
+            select_evaluator(nnue, false, NnueMode::Auto),
             EvaluatorKind::Handcrafted
         );
         // 上書き: 段階によらず強制できる。
         assert_eq!(
-            select_evaluator(1, true, NnueMode::Quant),
+            select_evaluator(hand, true, NnueMode::Quant),
             EvaluatorKind::NnueQuant
         );
         assert_eq!(
-            select_evaluator(top, true, NnueMode::F32),
+            select_evaluator(nnue, true, NnueMode::F32),
             EvaluatorKind::NnueF32
         );
         assert_eq!(
-            select_evaluator(top, true, NnueMode::Off),
+            select_evaluator(nnue, true, NnueMode::Off),
             EvaluatorKind::Handcrafted
         );
         // 重みがなければ上書きでもNNUEにはならない。
         assert_eq!(
-            select_evaluator(1, false, NnueMode::Quant),
+            select_evaluator(hand, false, NnueMode::Quant),
             EvaluatorKind::Handcrafted
         );
     }
