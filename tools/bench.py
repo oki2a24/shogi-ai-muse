@@ -30,7 +30,11 @@ def run(cmd, position_line):
     start = time.monotonic()
     proc.stdin.write(f"go nodes {NODES}\n")
     proc.stdin.flush()
-    line = proc.stdout.readline()
+    # info 行が先に出るため、bestmove 行まで読み進める。
+    while True:
+        line = proc.stdout.readline()
+        if line.startswith("bestmove"):
+            break
     elapsed = time.monotonic() - start
     proc.stdin.write("quit\n")
     proc.stdin.flush()
