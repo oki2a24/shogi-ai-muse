@@ -61,6 +61,7 @@
 | [EXP-0019](experiments/0019-staged-corpus-stage3.md) | 2026-12-05 | follow-up | nnue, evaluation, training, training-data, benchmarking | ADR-0012 Stage 3： 累計 2,990,367 局面。ゲート 1.10、選別 10–10、300ms 本測定 9–11 で不採用。データ拡大は 300 万局面まで試して採用に届かず、段階計画はここで完了。次手は尾部の量子化・ベクトル化 |
 | [EXP-0020](experiments/0020-nnue-tail-quantization.md) | 2026-12-05 | kept | nnue, evaluation, benchmarking, performance | NNUE尾部の量子化（重み int8・活性 int16・固定小数点の再量子化）。速度は f32 の 1.48 倍（PST 比 0.75）になり、300ms で PST に 12–8、f32 NNUE に 13–6 と勝ち越し。NNUE 系の初採用として Difficulty に Lv6 を追加 |
 | [EXP-0021](experiments/0021-search-mutation-baseline.md) | 2026-12-05 | kept | testing, mutation | search.rs ミューテーション再測定： 検出漏れ 184/510（36%、前回 175/465 と同水準）。同日追加の extract_pv が 8/10 漏れていたため、読み筋の合法性などテスト4件を追加 |
+| [EXP-0022](experiments/0022-ladder-with-lv6.md) | 2026-12-06 | kept | difficulty, benchmarking, elo | Lv6 を含むラダー再測定（各60局・300ms）： Lv3/Lv4 逆転が再現（Lv4 が −64）、Lv6 は Lv5 に +35、Lv1 に +168。段階は単調な階段ではない位置づけを維持 |
 
 ## 教訓（lessons）
 
