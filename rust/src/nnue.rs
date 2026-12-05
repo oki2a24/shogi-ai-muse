@@ -51,6 +51,11 @@ const Q_H2_SCALE: f32 = 16.0;
 /// 決める。内積の最悪値は約 5.3e8、倍率は最大でも約 1.3e9
 /// （2^36 × 0.02 程度）で、積は約 7e17 と i64 上限の 1 割未満。
 const Q_SHIFT: u32 = 36;
+/// 再量子化の丸めオフセット（2^(Q_SHIFT-1)）。
+///
+/// 切り捨てのままだと、ちょうど整数に乗る値が固定小数点の
+/// 丸め誤差で1量子下に落ちるため、最寄り丸めにする。
+const Q_ROUND: i64 = 1 << (Q_SHIFT - 1);
 
 /// 駒の絶対値から特徴量用の種別番号を引く表。玉（8）は特徴にしない。
 const TYPE_INDEX: [i32; 15] = [-1, 0, 1, 2, 3, 4, 5, 6, -1, 7, 8, 9, 10, 11, 12];
@@ -766,7 +771,7 @@ impl QuantTail {
             for k in 0..L1 * 2 {
                 sum += self.w2[i][k] as i32 * aq[k] as i32;
             }
-            let q = ((sum as i64 * self.mult_h1) >> Q_SHIFT) as i32;
+            let q = ((sum as i64 * self.mult_h1 + Q_ROUND) >> Q_SHIFT) as i32;
             h1[i] = q.clamp(0, 32767) as i16;
         }
         let mut h2 = [0i16; HIDDEN];
@@ -775,7 +780,7 @@ impl QuantTail {
             for k in 0..HIDDEN {
                 sum += self.w3[i][k] as i32 * h1[k] as i32;
             }
-            let q = ((sum as i64 * self.mult_h2) >> Q_SHIFT) as i32;
+            let q = ((sum as i64 * self.mult_h2 + Q_ROUND) >> Q_SHIFT) as i32;
             h2[i] = q.clamp(0, 32767) as i16;
         }
         let mut sum = 0i32;
@@ -1137,5 +1142,130 @@ mod tests {
         }
         let out = quant.forward_acc(&acc);
         assert!(out.is_finite(), "out {out}");
+    }
+
+    #[test]
+    fn quantized_tail_exact_chain() {
+        // why: 量子化のスケール・再量子化・クランプが仕様どおりか、
+        // 手計算できる退化した重みで厳密に確認する。w2・w3・w4 の
+        // 1要素だけを1.0にすると、尾部は acc のその要素のReLUを
+        // 素通しする恒等写像になる（誤差は丸めの範囲内のはず）。
+        fn chain_net(input: usize, w4_value: f64) -> Network {
+            let mut net = Network::new(0);
+            for row in net.w2.iter_mut() {
+                *row = [0.0; L1 * 2];
+            }
+            for row in net.w3.iter_mut() {
+                *row = [0.0; HIDDEN];
+            }
+            net.w2[0][input] = 1.0;
+            net.w3[0][0] = 1.0;
+            net.w4 = [0.0; HIDDEN];
+            net.w4[0] = w4_value;
+            net.b2 = [0.0; HIDDEN];
+            net.b3 = [0.0; HIDDEN];
+            net.b4 = 0.0;
+            net
+        }
+        // 先手視点側の要素。
+        let mut quant = InferenceNet::from_network(&chain_net(0, 1.0));
+        quant.enable_quantized_tail();
+        let mut acc = [0.0f32; L1 * 2];
+        acc[0] = 0.5;
+        let out = quant.forward_acc(&acc);
+        assert!((out - 0.5).abs() < 0.02, "out {out}");
+        acc[0] = -0.5;
+        assert_eq!(quant.forward_acc(&acc), 0.0);
+        // 後手視点側（後半）の要素も同じ経路を通る。
+        let mut quant = InferenceNet::from_network(&chain_net(L1, 1.0));
+        quant.enable_quantized_tail();
+        let mut acc = [0.0f32; L1 * 2];
+        acc[L1] = 0.25;
+        let out = quant.forward_acc(&acc);
+        assert!((out - 0.25).abs() < 0.02, "out {out}");
+        // 出力層の負の重みは符号を保つ。
+        let mut quant = InferenceNet::from_network(&chain_net(0, -1.0));
+        quant.enable_quantized_tail();
+        let mut acc = [0.0f32; L1 * 2];
+        acc[0] = 0.5;
+        let out = quant.forward_acc(&acc);
+        assert!((out + 0.5).abs() < 0.02, "out {out}");
+    }
+
+    #[test]
+    fn quantized_tail_bias_path() {
+        // why: 重みがゼロでもバイアスb2がReLUを通って出力に効く
+        // 経路（バイアスの量子化を含む）を確認する。b2[0]=2なら
+        // 恒等な下流を通じて out = b4 + 2 になるはずである。
+        let mut net = Network::new(0);
+        for row in net.w2.iter_mut() {
+            *row = [0.0; L1 * 2];
+        }
+        for row in net.w3.iter_mut() {
+            *row = [0.0; HIDDEN];
+        }
+        net.w3[0][0] = 1.0;
+        net.w4 = [0.0; HIDDEN];
+        net.w4[0] = 1.0;
+        net.b2 = [0.0; HIDDEN];
+        net.b2[0] = 2.0;
+        net.b3 = [0.0; HIDDEN];
+        net.b4 = 10.0;
+        let mut quant = InferenceNet::from_network(&net);
+        quant.enable_quantized_tail();
+        let acc = [0.0f32; L1 * 2];
+        let out = quant.forward_acc(&acc);
+        assert!((out - 12.0).abs() < 0.05, "out {out}");
+    }
+
+    #[test]
+    fn quantized_tail_weight_scale_uses_max() {
+        // why: 重みの量子化スケールは「127 ÷ 最大絶対値」で決まる。
+        // 最大の重みが3.0なら、acc 0.5 の入力は 0.5×3.0=1.5 として
+        // 恒等な下流を通り、出力も1.5になるはずである。
+        let mut net = Network::new(0);
+        for row in net.w2.iter_mut() {
+            *row = [0.0; L1 * 2];
+        }
+        for row in net.w3.iter_mut() {
+            *row = [0.0; HIDDEN];
+        }
+        net.w2[0][0] = 3.0;
+        net.w3[0][0] = 1.0;
+        net.w4 = [0.0; HIDDEN];
+        net.w4[0] = 1.0;
+        net.b2 = [0.0; HIDDEN];
+        net.b3 = [0.0; HIDDEN];
+        net.b4 = 0.0;
+        let mut quant = InferenceNet::from_network(&net);
+        quant.enable_quantized_tail();
+        let mut acc = [0.0f32; L1 * 2];
+        acc[0] = 0.5;
+        let out = quant.forward_acc(&acc);
+        assert!((out - 1.5).abs() < 0.03, "out {out}");
+    }
+
+    #[test]
+    fn quantized_tail_tight_tolerance_on_playouts() {
+        // why: ランダム対局の多数の局面でf32版との差が小さいことを
+        // 厳しめの許容で確認し、量子化の各演算（スケール・丸め・
+        // クランプ）の変異を検出できるようにする。
+        use crate::testutil::{board_after, random_playout};
+        let net = Network::new(42);
+        let plain = InferenceNet::from_network(&net);
+        let mut quant = InferenceNet::from_network(&net);
+        quant.enable_quantized_tail();
+        let mut checked = 0;
+        for seed in 0..12u64 {
+            let moves = random_playout(seed, 120);
+            for plies in (10..moves.len()).step_by(7) {
+                let board = board_after(&moves[..plies]);
+                let acc = plain.accumulate(&board);
+                let diff = (plain.forward_acc(&acc) - quant.forward_acc(&acc)).abs();
+                assert!(diff < 3.0, "seed {seed} plies {plies}: diff {diff}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "checked {checked}");
     }
 }
