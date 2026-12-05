@@ -45,6 +45,12 @@ const Q_H1_SCALE: f32 = 64.0;
 /// 実測の最大は約 1,052 で、16 倍で i16 化すると最大約 16,800
 /// に収まる（EXP-0020 の測定）。
 const Q_H2_SCALE: f32 = 16.0;
+/// 量子化尾部の再量子化に使う固定小数点の小数ビット数。
+///
+/// 内積結果（i32）に倍率（i64）を掛けても i64 に収まる範囲で
+/// 決める。内積の最悪値は約 5.3e8、倍率は最大でも約 1.3e9
+/// （2^36 × 0.02 程度）で、積は約 7e17 と i64 上限の 1 割未満。
+const Q_SHIFT: u32 = 36;
 
 /// 駒の絶対値から特徴量用の種別番号を引く表。玉（8）は特徴にしない。
 const TYPE_INDEX: [i32; 15] = [-1, 0, 1, 2, 3, 4, 5, 6, -1, 7, 8, 9, 10, 11, 12];
@@ -677,10 +683,12 @@ struct QuantTail {
     w4: [i8; HIDDEN],
     /// 出力層のバイアス（量子化せず f32 のまま）。
     b4: f32,
-    /// 第2層の内積結果を第1隠れ層の量子化単位へ戻す倍率。
-    inv_h1: f32,
-    /// 第3層の内積結果を第2隠れ層の量子化単位へ戻す倍率。
-    inv_h2: f32,
+    /// 第2層の内積結果を第1隠れ層の量子化単位へ戻す固定小数点
+    /// の倍率（2^Q_SHIFT 倍した整数）。
+    mult_h1: i64,
+    /// 第3層の内積結果を第2隠れ層の量子化単位へ戻す固定小数点
+    /// の倍率（2^Q_SHIFT 倍した整数）。
+    mult_h2: i64,
     /// 出力層の内積結果を評価値の単位へ戻す倍率。
     out_scale: f32,
 }
@@ -729,8 +737,8 @@ impl QuantTail {
             b3: quantize_bias(&net.b3, Q_H1_SCALE * s_w3),
             w4: w4_rows[0],
             b4: net.b4,
-            inv_h1: Q_H1_SCALE / (Q_ACC_SCALE * s_w2),
-            inv_h2: Q_H2_SCALE / (Q_H1_SCALE * s_w3),
+            mult_h1: (Q_H1_SCALE / (Q_ACC_SCALE * s_w2) * (1u64 << Q_SHIFT) as f32).round() as i64,
+            mult_h2: (Q_H2_SCALE / (Q_H1_SCALE * s_w3) * (1u64 << Q_SHIFT) as f32).round() as i64,
             out_scale: 1.0 / (Q_H2_SCALE * s_w4),
         }
     }
@@ -739,13 +747,18 @@ impl QuantTail {
     /// 先手視点の評価値を返す。
     ///
     /// 層間の再量子化は、倍率が正のため ReLU と可換であることを
-    /// 使って「内積→倍率で戻して丸め→0〜i16上限でクランプ」の
+    /// 使って「内積→固定小数点で戻す→0〜i16上限でクランプ」の
     /// 順で行う。内積のループは分岐のない単純な形に保ち、
     /// コンパイラの自動ベクトル化が効くようにする。
+    /// 丸めに f32 の round() を使わないのは、SSE2 基線では
+    /// ソフトウェア処理に落ちて遅いためで、符号付き 0.5 加算と
+    /// 切り捨て変換（cvtt 相当）で代替する。
     fn forward(&self, acc: &[f32; L1 * 2]) -> f32 {
         let mut aq = [0i16; L1 * 2];
         for k in 0..L1 * 2 {
-            aq[k] = (acc[k] * Q_ACC_SCALE).round().clamp(-32768.0, 32767.0) as i16;
+            let v = acc[k] * Q_ACC_SCALE;
+            let rounded = v + if v >= 0.0 { 0.5 } else { -0.5 };
+            aq[k] = rounded.clamp(-32768.0, 32767.0) as i16;
         }
         let mut h1 = [0i16; HIDDEN];
         for i in 0..HIDDEN {
@@ -753,7 +766,8 @@ impl QuantTail {
             for k in 0..L1 * 2 {
                 sum += self.w2[i][k] as i32 * aq[k] as i32;
             }
-            h1[i] = (sum as f32 * self.inv_h1).round().clamp(0.0, 32767.0) as i16;
+            let q = ((sum as i64 * self.mult_h1) >> Q_SHIFT) as i32;
+            h1[i] = q.clamp(0, 32767) as i16;
         }
         let mut h2 = [0i16; HIDDEN];
         for i in 0..HIDDEN {
@@ -761,7 +775,8 @@ impl QuantTail {
             for k in 0..HIDDEN {
                 sum += self.w3[i][k] as i32 * h1[k] as i32;
             }
-            h2[i] = (sum as f32 * self.inv_h2).round().clamp(0.0, 32767.0) as i16;
+            let q = ((sum as i64 * self.mult_h2) >> Q_SHIFT) as i32;
+            h2[i] = q.clamp(0, 32767) as i16;
         }
         let mut sum = 0i32;
         for k in 0..HIDDEN {
