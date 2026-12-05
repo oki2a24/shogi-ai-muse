@@ -66,14 +66,11 @@ enum NnueMode {
 /// 環境変数から NNUE の使い方を読む。
 ///
 /// SHOGI_NNUE_MODE=quant|f32|off。未指定なら Auto。
-/// 旧指定 SHOGI_NNUE_QUANT=1 は quant の別名として残す
-/// （計測用ラッパが使っているため）。
 fn nnue_mode_from_env() -> NnueMode {
     match std::env::var("SHOGI_NNUE_MODE").as_deref() {
         Ok("quant") => NnueMode::Quant,
         Ok("f32") => NnueMode::F32,
         Ok("off") => NnueMode::Off,
-        _ if std::env::var("SHOGI_NNUE_QUANT").is_ok_and(|v| v == "1") => NnueMode::Quant,
         _ => NnueMode::Auto,
     }
 }
