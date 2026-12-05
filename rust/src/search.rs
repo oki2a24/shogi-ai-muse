@@ -206,6 +206,25 @@ pub struct SearchInfo {
     pub pv: Vec<u16>,
 }
 
+/// 読み筋の手が局面に対して最低限もっともらしいかを見る。
+///
+/// 置換表のハッシュ全一致が前提のため、完全な合法性判定は
+/// しない（合法手生成は読み筋表示には高くつく）。衝突時に
+/// 盤面を壊す手だけを安く弾くための検査である。
+fn pv_move_plausible(board: &Board, m: u16) -> bool {
+    let to = move_to_sq(m);
+    if move_is_drop(m) {
+        let idx = hand_index(move_drop_type(m));
+        idx >= 0
+            && board.squares[to] == 0
+            && board.hands[if board.turn == SENTE { 0 } else { 1 }][idx as usize] > 0
+    } else {
+        let from = move_from_sq(m) as usize;
+        let mover = board.squares[from];
+        mover != 0 && mover.signum() == board.turn && board.squares[to].signum() != board.turn
+    }
+}
+
 /// 探索器。局面を渡して最善手と評価値を得る。
 pub struct Searcher {
     tt: Vec<TTEntry>,
@@ -465,7 +484,7 @@ impl Searcher {
                 break;
             }
             let m = slot.best_move;
-            if !pos.legal_moves().contains(&m) {
+            if !pv_move_plausible(&pos, m) {
                 break;
             }
             pv.push(m);
