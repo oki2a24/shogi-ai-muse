@@ -12,7 +12,7 @@ use crate::board::{
     move_is_promotion, move_to_sq, promote_to, Board, KING, SENTE,
 };
 use crate::evaluate::{evaluate, piece_value};
-use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, L1};
+use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network, L1};
 
 /// 詰みのスコア。これより絶対値が大きい評価値は詰み筋を表す。
 pub const MATE_SCORE: i32 = 1_000_000;
@@ -262,6 +262,22 @@ impl Searcher {
     /// 評価関数の種別を差し替える。
     pub fn set_evaluator(&mut self, evaluator: Evaluator) {
         self.evaluator = evaluator;
+    }
+
+    /// NNUE の重みファイルを読み込み、評価器として設定する。
+    ///
+    /// 教師データ生成ツール（gen / relabel）が USI エンジンと
+    /// 同じ評価器で対局・ラベル付けするための入口。quantized_tail
+    /// が真なら尾部量子化（Difficulty の NNUE 段階と同じ推論）、
+    /// 偽なら f32 推論になる。
+    pub fn load_nnue(&mut self, path: &str, quantized_tail: bool) -> Result<(), String> {
+        let net = Network::load(path)?;
+        let mut infer = InferenceNet::from_network(&net);
+        if quantized_tail {
+            infer.enable_quantized_tail();
+        }
+        self.set_evaluator(Evaluator::Nnue(Box::new(infer)));
+        Ok(())
     }
 
     /// 強さの段階（USIオプション Difficulty）を適用する。
@@ -1233,6 +1249,23 @@ mod tests {
         searcher.search_bestmove(&mut board, 10, None, Some(200_000));
         assert!(searcher.nodes > 10_000, "nodes={}", searcher.nodes);
         assert!(searcher.nodes < 300_000, "nodes={}", searcher.nodes);
+    }
+
+    // why: 教師生成ツールが USI エンジンと同じ NNUE 評価器を
+    // 使えるよう、重み読み込みで評価器が NNUE に切り替わる
+    // ことを固定する。
+    #[test]
+    fn load_nnue_switches_evaluator() {
+        let net = Network::new(7);
+        let path = std::env::temp_dir().join("shogi_test_load_nnue.json");
+        net.save(path.to_str().unwrap()).unwrap();
+        let board = Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b G 1");
+        let mut searcher = Searcher::default();
+        let pst = searcher.static_evaluate(&board);
+        searcher.load_nnue(path.to_str().unwrap(), true).unwrap();
+        assert!(matches!(searcher.evaluator, Evaluator::Nnue(_)));
+        assert_ne!(pst, searcher.static_evaluate(&board));
+        let _ = std::fs::remove_file(path);
     }
 
     // why: 読み筋抽出の安い検査は、置換表の衝突時に盤面を壊す手
