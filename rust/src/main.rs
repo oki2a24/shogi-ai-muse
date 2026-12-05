@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
 use shogi_ai_rs::board::{self, move_to_usi, Board, STARTPOS_SFEN};
+use shogi_ai_rs::book;
 use shogi_ai_rs::nnue::{InferenceNet, Network};
 use shogi_ai_rs::search::{
-    difficulty_count, difficulty_level, Evaluator, LevelEvaluator, Searcher,
+    difficulty_count, difficulty_level, Evaluator, LevelEvaluator, SearchInfo, Searcher, MATE_SCORE,
 };
-use shogi_ai_rs::{book, evaluate};
 
 const DEFAULT_DEPTH: i32 = 30;
 
@@ -243,19 +243,54 @@ impl Engine {
     /// go コマンドを解釈して探索し、bestmove 行を返す。
     ///
     /// 定跡に載っている局面では、探索せずに定跡手を返す。
-    fn go(&mut self, tokens: &[&str]) -> String {
+    /// 探索中は反復深化の各深さで info 行を out へ出す。
+    fn go(&mut self, tokens: &[&str], out: &mut impl Write) -> String {
         if let Some(book_move) = book::lookup(&self.board) {
             return format!("bestmove {}", book_move);
         }
         let (max_depth, time_limit, node_limit) = self.parse_go(tokens);
-        let (m, _score) =
-            self.searcher
-                .search_bestmove(&mut self.board, max_depth, time_limit, node_limit);
+        let start = std::time::Instant::now();
+        let (m, _score) = self.searcher.search_bestmove_with_info(
+            &mut self.board,
+            max_depth,
+            time_limit,
+            node_limit,
+            &mut |info| {
+                let _ = writeln!(out, "{}", format_info(info, start.elapsed().as_millis()));
+                let _ = out.flush();
+            },
+        );
         match m {
             None => "bestmove resign".to_string(),
             Some(m) => format!("bestmove {}", move_to_usi(m)),
         }
     }
+}
+
+/// 探索情報を USI の info 行に整形する。
+///
+/// 評価値は手番視点。詰み筋は score mate <手数> の形にし、
+/// 詰まされる側は負の手数で表す（USI の慣習）。
+fn format_info(info: &SearchInfo, elapsed_ms: u128) -> String {
+    let score = if info.score.abs() > MATE_SCORE - 1000 {
+        let plies = MATE_SCORE - info.score.abs();
+        if info.score > 0 {
+            format!("mate {}", plies)
+        } else {
+            format!("mate -{}", plies)
+        }
+    } else {
+        format!("cp {}", info.score)
+    };
+    let pv: Vec<String> = info.pv.iter().map(|&m| move_to_usi(m)).collect();
+    format!(
+        "info depth {} nodes {} time {} score {} pv {}",
+        info.depth,
+        info.nodes,
+        elapsed_ms,
+        score,
+        pv.join(" ")
+    )
 }
 
 /// 標準入力からUSIコマンドを読み、応答を標準出力へ返す。
@@ -301,14 +336,23 @@ fn main() {
             }
             "setoption" => engine.set_option(&tokens),
             "position" => engine.set_position(&tokens),
-            "go" => writeln!(out, "{}", engine.go(&tokens)).unwrap(),
+            "go" => {
+                let bestmove = engine.go(&tokens, &mut out);
+                writeln!(out, "{}", bestmove).unwrap();
+            }
             "d" => writeln!(out, "{}", engine.board.to_sfen()).unwrap(),
             "perft" if tokens.len() >= 2 => {
                 let depth: u32 = tokens[1].parse().unwrap_or(0);
                 let mut board = engine.board.clone();
                 writeln!(out, "perft {}", board::perft(&mut board, depth)).unwrap();
             }
-            "eval" => writeln!(out, "eval {}", evaluate::evaluate(&engine.board)).unwrap(),
+            // 現在の段階の評価器による静的評価（先手視点）。
+            "eval" => writeln!(
+                out,
+                "eval {}",
+                engine.searcher.static_evaluate(&engine.board)
+            )
+            .unwrap(),
             _ => {}
         }
         out.flush().unwrap();
@@ -360,5 +404,34 @@ mod tests {
             select_evaluator(hand, false, NnueMode::Quant),
             EvaluatorKind::Handcrafted
         );
+    }
+
+    // why: info 行は GUI と計測道具が解釈する外部形式であり、
+    // 通常スコアは cp、詰み筋は mate <手数>（詰まされる側は負）
+    // という USI の慣習を固定する。
+    #[test]
+    fn format_info_follows_usi_convention() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let m = board.parse_usi_move("7g7f");
+        let info = SearchInfo {
+            depth: 12,
+            nodes: 54321,
+            score: 135,
+            pv: vec![m],
+        };
+        assert_eq!(
+            format_info(&info, 250),
+            "info depth 12 nodes 54321 time 250 score cp 135 pv 7g7f"
+        );
+        let mate = SearchInfo {
+            score: MATE_SCORE - 5,
+            ..info
+        };
+        assert!(format_info(&mate, 0).contains("score mate 5"));
+        let mated = SearchInfo {
+            score: -MATE_SCORE + 4,
+            ..mate
+        };
+        assert!(format_info(&mated, 0).contains("score mate -4"));
     }
 }

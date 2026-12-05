@@ -194,6 +194,18 @@ pub fn difficulty_config(level: i32) -> SearchConfig {
     difficulty_level(level).search
 }
 
+/// 反復深化の1深さ分の探索情報（USI の info 行の材料）。
+pub struct SearchInfo {
+    /// 完了した探索深さ。
+    pub depth: i32,
+    /// ここまでの探索ノード数。
+    pub nodes: u64,
+    /// 手番視点の評価値。詰み筋では MATE_SCORE 付近の値になる。
+    pub score: i32,
+    /// 読み筋（最善手から置換表を辿った手の列）。
+    pub pv: Vec<u16>,
+}
+
 /// 探索器。局面を渡して最善手と評価値を得る。
 pub struct Searcher {
     tt: Vec<TTEntry>,
@@ -356,6 +368,14 @@ impl Searcher {
         }
     }
 
+    /// 局面を先手視点で静的評価する（設定された評価関数による）。
+    ///
+    /// デバッグ用 eval コマンドと検証ツール向け。探索中の
+    /// アキュムレータには依存しない。
+    pub fn static_evaluate(&self, board: &Board) -> i32 {
+        self.eval(board)
+    }
+
     /// 反復深化で最善手を探し、(手, 手番視点の評価値) を返す。
     ///
     /// 合法手がない場合は (None, -MATE_SCORE) を返す。
@@ -367,6 +387,19 @@ impl Searcher {
         max_depth: i32,
         time_limit: Option<f64>,
         node_limit: Option<u64>,
+    ) -> (Option<u16>, i32) {
+        self.search_bestmove_with_info(board, max_depth, time_limit, node_limit, &mut |_| {})
+    }
+
+    /// search_bestmove と同じだが、反復深化の各深さが完了するたびに
+    /// info コールバックへ探索情報を渡す（USI の info 行用）。
+    pub fn search_bestmove_with_info(
+        &mut self,
+        board: &mut Board,
+        max_depth: i32,
+        time_limit: Option<f64>,
+        node_limit: Option<u64>,
+        info: &mut dyn FnMut(&SearchInfo),
     ) -> (Option<u16>, i32) {
         self.nodes = 0;
         self.killers.clear();
@@ -392,6 +425,12 @@ impl Searcher {
                         best_move = m;
                         best_score = score;
                     }
+                    info(&SearchInfo {
+                        depth,
+                        nodes: self.nodes,
+                        score: best_score,
+                        pv: self.extract_pv(board, best_move, depth),
+                    });
                 }
                 Err(Timeout) => break,
             }
@@ -403,6 +442,36 @@ impl Searcher {
             self.acc_stack.pop();
         }
         (best_move, best_score)
+    }
+
+    /// 読み筋を取り出す。先頭は探索で決まった最善手で、続きは
+    /// 置換表の最善手を辿る（ルート局面自体は置換表に保存
+    /// されないため）。
+    ///
+    /// 盤面のコピー上で辿るため、探索状態には影響しない。
+    /// 置換表にない・衝突している・合法でない手に当たったら
+    /// そこで止める。同一局面の繰り返しでも止める。
+    fn extract_pv(&self, board: &Board, first: Option<u16>, max_len: i32) -> Vec<u16> {
+        let mut pv = Vec::new();
+        let mut pos = board.clone();
+        if let Some(m) = first {
+            pv.push(m);
+            pos.make_move(m);
+        }
+        let mut seen = std::collections::HashSet::new();
+        while (pv.len() as i32) < max_len && seen.insert(pos.hash) {
+            let slot = &self.tt[(pos.hash & TT_MASK) as usize];
+            if slot.hash != pos.hash || slot.best_move == 0 {
+                break;
+            }
+            let m = slot.best_move;
+            if !pos.legal_moves().contains(&m) {
+                break;
+            }
+            pv.push(m);
+            pos.make_move(m);
+        }
+        pv
     }
 
     /// 制限に達していたら Timeout を返す。
@@ -1063,6 +1132,26 @@ mod tests {
         let (m, score) = searcher.search_bestmove(&mut board, 3, None, None);
         assert_eq!(move_to_usi(m.unwrap()), "G*5b");
         assert!(score > MATE_SCORE - 100);
+    }
+
+    // why: USI の info 行は GUI 表示と対局計測の記録の材料であり、
+    // 深さごとに増えていくこと、最後の情報が返り値と一致すること、
+    // 読み筋の先頭が最善手であることを固定する。
+    #[test]
+    fn search_info_reports_each_depth() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let mut searcher = Searcher::default();
+        let mut infos: Vec<(i32, u64, i32, Vec<u16>)> = Vec::new();
+        let (m, score) =
+            searcher.search_bestmove_with_info(&mut board, 4, None, None, &mut |info| {
+                infos.push((info.depth, info.nodes, info.score, info.pv.clone()))
+            });
+        assert_eq!(infos.len(), 4);
+        assert_eq!(infos[0].0, 1);
+        assert_eq!(infos[3].0, 4);
+        assert!(infos.windows(2).all(|w| w[0].1 < w[1].1));
+        assert_eq!(infos[3].2, score);
+        assert_eq!(infos[3].3.first(), m.as_ref());
     }
 
     // why: 3手詰みは静止探索だけでは届かず、本探索の深さと
