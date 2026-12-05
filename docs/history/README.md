@@ -69,3 +69,4 @@
 | [LES-0004](lessons/0004-mutation-rerun-2026-11-29.md) | 2026-11-30 | active | testing, mutation | 再実施の結果： テスト追加で evaluate 72→13、search 217→186、board 142→139。`#[test]` 付け忘れで実行されていなかったテストを発見 |
 | [LES-0005](lessons/0005-verify-injection-empirically.md) | 2026-12-01 | active | difficulty, matches, benchmarking | 測定ラッパの注入は構成から推測せず観測で実証する： engine_lv.py の setoption 注入は match_usi が usi を送らず無言で無効だった |
 | [LES-0006](lessons/0006-fixed-depth-score-not-ordering-invariant.md) | 2026-12-02 | active | search, testing | 固定深さスコアは並び替えに対して厳密には不変でない： 静止探索のデルタ剪定が α 依存のため、スコアが小幅に動く（観測 10 点） |
+| [LES-0007](lessons/0007-evaluator-selection-by-level.md) | 2026-12-05 | active | difficulty, evaluation, usability | 評価器の選択は段階で決める： 重みファイルがあると Lv1〜Lv5 まで NNUE 化していた欠陥を修正し、最終段階だけが量子化 NNUE になる形にした |

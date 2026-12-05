@@ -46,40 +46,80 @@ struct Engine {
     ///
     /// Difficulty に応じて評価器を作り直すために保持する。
     network: Option<Network>,
-    /// 起動時に SHOGI_NNUE_QUANT=1 が指定されていたか。
-    startup_quant: bool,
+    /// NNUE評価器の使い方の指定（環境変数 SHOGI_NNUE_MODE）。
+    nnue_mode: NnueMode,
 }
 
-/// Difficulty の段階に対して量子化尾部を使うかどうか。
+/// NNUE評価器の使い方の指定。
 ///
-/// 最終段階（Lv6）は量子化NNUEそのものが採用構成なので、
-/// 重みが読み込めていれば常に量子化を使う。それ以外の段階は
-/// 起動時の指定に従う（従来どおり、環境変数があれば量子化、
-/// なければf32のNNUE）。
-fn use_quantized_tail(level: i32, startup_quant: bool) -> bool {
-    level >= difficulty_count() || startup_quant
+/// 既定（Auto）では Difficulty の段階で評価器が決まる。
+/// 最終段階だけが量子化NNUEで、それ以外の段階は重み
+/// ファイルがあっても手作り評価を使う。過去の強さを
+/// ファイルの移動なしにいつでも選べるようにするためである。
+/// Quant / F32 / Off は計測用の上書きで、段階によらず
+/// 量子化NNUE / f32 NNUE / 手作り評価を強制する。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NnueMode {
+    Auto,
+    Quant,
+    F32,
+    Off,
+}
+
+/// 環境変数から NNUE の使い方を読む。
+///
+/// SHOGI_NNUE_MODE=quant|f32|off。未指定なら Auto。
+/// 旧指定 SHOGI_NNUE_QUANT=1 は quant の別名として残す
+/// （計測用ラッパが使っているため）。
+fn nnue_mode_from_env() -> NnueMode {
+    match std::env::var("SHOGI_NNUE_MODE").as_deref() {
+        Ok("quant") => NnueMode::Quant,
+        Ok("f32") => NnueMode::F32,
+        Ok("off") => NnueMode::Off,
+        _ if std::env::var("SHOGI_NNUE_QUANT").is_ok_and(|v| v == "1") => NnueMode::Quant,
+        _ => NnueMode::Auto,
+    }
+}
+
+/// 使う評価器の種類。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EvaluatorKind {
+    Handcrafted,
+    NnueF32,
+    NnueQuant,
+}
+
+/// 段階・重みの有無・指定から、使う評価器の種類を決める。
+fn select_evaluator(level: i32, has_weights: bool, mode: NnueMode) -> EvaluatorKind {
+    if !has_weights || mode == NnueMode::Off {
+        return EvaluatorKind::Handcrafted;
+    }
+    match mode {
+        NnueMode::Quant => EvaluatorKind::NnueQuant,
+        NnueMode::F32 => EvaluatorKind::NnueF32,
+        NnueMode::Auto if level >= difficulty_count() => EvaluatorKind::NnueQuant,
+        _ => EvaluatorKind::Handcrafted,
+    }
 }
 
 impl Engine {
     /// 初期局面と探索器を用意する。
     ///
-    /// NNUEの重みファイルが見つかれば学習型評価を使い、
-    /// なければ手作り評価を使う。探索順は環境変数
+    /// NNUEの重みファイルの探索順は環境変数
     /// SHOGI_NNUE_WEIGHTS、カレントディレクトリ、実行ファイルの
-    /// 隣の nnue_weights.json の順。
-    ///
-    /// 既定の段階は最終段階（Lv6）で、重みがあれば量子化NNUEが
-    /// 評価器になる。環境変数 SHOGI_NNUE_QUANT=1 は、それ以外の
-    /// 段階でも量子化尾部を使う指定として残る（EXP-0020）。
+    /// 隣の nnue_weights.json の順。重みが見つかっても、既定では
+    /// 最終段階（Lv6）でのみ量子化NNUEが評価器になり、それ以外の
+    /// 段階は手作り評価のままである（過去の強さの再現）。
+    /// 環境変数 SHOGI_NNUE_MODE による上書きは計測用。
     fn new() -> Engine {
-        let startup_quant = std::env::var("SHOGI_NNUE_QUANT").is_ok_and(|v| v == "1");
+        let nnue_mode = nnue_mode_from_env();
         let network = find_nnue_weights().and_then(|path| Network::load(&path).ok());
         let mut engine = Engine {
             board: Board::from_sfen(STARTPOS_SFEN),
             searcher: Searcher::default(),
             difficulty: difficulty_count(),
             network,
-            startup_quant,
+            nnue_mode,
         };
         engine.refresh_evaluator();
         engine
@@ -87,17 +127,22 @@ impl Engine {
 
     /// 現在の Difficulty に合わせて評価器を選び直す。
     ///
-    /// 重みが読み込めていればNNUE評価器を設定し、量子化尾部を
-    /// 使うかは use_quantized_tail の規則で決める。重みがなければ
-    /// 手作り評価のままにする。
+    /// 既定では最終段階だけが量子化NNUEで、それ以外の段階は
+    /// 重みファイルがあっても手作り評価を使う。環境変数の
+    /// 上書きがある場合はそちらに従う。
     fn refresh_evaluator(&mut self) {
-        if let Some(net) = &self.network {
+        let kind = select_evaluator(self.difficulty, self.network.is_some(), self.nnue_mode);
+        if let (Some(net), EvaluatorKind::NnueF32 | EvaluatorKind::NnueQuant) =
+            (&self.network, kind)
+        {
             let mut infer = InferenceNet::from_network(net);
-            if use_quantized_tail(self.difficulty, self.startup_quant) {
+            if kind == EvaluatorKind::NnueQuant {
                 infer.enable_quantized_tail();
             }
             self.searcher
                 .set_evaluator(Evaluator::Nnue(Box::new(infer)));
+        } else {
+            self.searcher.set_evaluator(Evaluator::Handcrafted);
         }
     }
 
@@ -268,16 +313,48 @@ fn main() {
 mod tests {
     use super::*;
 
-    // why: Lv6（最終段階）は量子化NNUEそのものが採用構成であり、
-    // 環境変数がなくても量子化を選ばなければならない。それ以外の
-    // 段階は起動時指定に従う従来の規則を保つ。
+    // why: Difficulty の目的は過去の強さをいつでも選べることであり、
+    // 重みファイルの有無で下位段階の評価器が変わってはならない。
+    // 最終段階だけが量子化NNUEで、重みがなければ手作り評価に
+    // 落ちる。計測用の上書き（quant/f32/off）は段階によらず効く。
     #[test]
-    fn quantized_tail_selection_follows_level() {
+    fn evaluator_selection_follows_level() {
         let top = difficulty_count();
-        assert!(use_quantized_tail(top, false));
-        assert!(use_quantized_tail(top, true));
-        assert!(!use_quantized_tail(top - 1, false));
-        assert!(use_quantized_tail(top - 1, true));
-        assert!(!use_quantized_tail(1, false));
+        // 既定（Auto）: 下位段階は重みがあっても手作り評価。
+        assert_eq!(
+            select_evaluator(1, true, NnueMode::Auto),
+            EvaluatorKind::Handcrafted
+        );
+        assert_eq!(
+            select_evaluator(top - 1, true, NnueMode::Auto),
+            EvaluatorKind::Handcrafted
+        );
+        // 最終段階は重みがあれば量子化NNUE、なければ手作り評価。
+        assert_eq!(
+            select_evaluator(top, true, NnueMode::Auto),
+            EvaluatorKind::NnueQuant
+        );
+        assert_eq!(
+            select_evaluator(top, false, NnueMode::Auto),
+            EvaluatorKind::Handcrafted
+        );
+        // 上書き: 段階によらず強制できる。
+        assert_eq!(
+            select_evaluator(1, true, NnueMode::Quant),
+            EvaluatorKind::NnueQuant
+        );
+        assert_eq!(
+            select_evaluator(top, true, NnueMode::F32),
+            EvaluatorKind::NnueF32
+        );
+        assert_eq!(
+            select_evaluator(top, true, NnueMode::Off),
+            EvaluatorKind::Handcrafted
+        );
+        // 重みがなければ上書きでもNNUEにはならない。
+        assert_eq!(
+            select_evaluator(1, false, NnueMode::Quant),
+            EvaluatorKind::Handcrafted
+        );
     }
 }
