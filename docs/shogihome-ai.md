@@ -46,7 +46,7 @@
 
 制約:
 - エンジンのソースコードは改変しないでください。
-- エンジン本体の隣に nnue_weights.json というファイルを置かない
+- エンジン本体の隣に nnue_weights_lv6.json というファイルを置かない
   でください（既定の Lv6 の評価が NNUE に切り替わってしまいます。
   人間が Lv6 用に置くよう明示した場合を除きます）。
 - 管理者権限が必要な操作やソフトウェアのインストールは、
@@ -163,11 +163,11 @@ ShogiHome 自体が未インストールの場合は、公式 Releases
 ## 制約（AI が守ること）
 
 - エンジンのソースコードを改変しない。ビルドと登録だけを行う。
-- エンジン本体の隣（`target/release/` 内）に `nnue_weights.json`
+- エンジン本体の隣（`target/release/` 内）に `nnue_weights_lv6.json`
   を置かない。置くと既定の Lv6 の評価が NNUE に切り替わり、
   重みの内容次第で測定済みの構成と違う強さになる。ただし人間が
   Lv6（量子化 NNUE、最強構成）を使うために
-  `stage3_nnue_weights.json` のコピーを置くよう明示した場合は、
+  `weights/nnue_weights_lv6.json` のコピーを置くよう明示した場合は、
   その限りではない。
 - 登録対象は `shogi-ai-rs`（Windows は `shogi-ai-rs.exe`）のみ。
   開発用ツールをエンジンとして登録しない。
@@ -185,8 +185,8 @@ ShogiHome 自体が未インストールの場合は、公式 Releases
   構成、`Lv1` が剪定のない初期構成です（段階は開発の強化履歴に
   対応します）。
 - `Lv6` は量子化NNUE評価です。エンジン本体の隣に重みファイル
-  `nnue_weights.json`（リポジトリの
-  `tools/data/stage3_nnue_weights.json` のコピー）がある場合に
+  `nnue_weights_lv6.json`（リポジトリの
+  `weights/nnue_weights_lv6.json` のコピー）がある場合に
   のみ有効で、ない場合は `Lv5` と同じ挙動になります。`Lv1`〜
   `Lv5` は重みファイルがあっても手作り評価のままです（評価器は
   段階で決まります。計測用の上書きは環境変数

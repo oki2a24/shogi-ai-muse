@@ -48,10 +48,13 @@
   追加します。既存のレベルの変更・改番・削除はしません。過去の
   強さをいつでも選べることが、この仕組みの目的です。
 - 段階定義の置き場所は `rust/src/search.rs` の `DIFFICULTY_LEVELS`
-  のみです。追加は、この表への 1 行と、ドキュメント
-  （`docs/shogihome-human.md`、`docs/shogihome-ai.md`）の更新で
-  行います。USI の選択肢は表から生成されるため、main.rs の変更は
-  不要です。
+  のみです。各行は探索の構成と評価器の組で、NNUE段階は専用の
+  重みファイル名（`nnue_weights_lv<N>.json`）を持ちます。追加は、
+  この表への 1 行と、ドキュメント（`docs/shogihome-human.md`、
+  `docs/shogihome-ai.md`）の更新で行います。NNUE段階の場合は、
+  採用された重みを `weights/nnue_weights_lv<N>.json` として
+  リポジトリに追加することも含みます（ADR-0014）。USI の選択肢は
+  表から生成されるため、main.rs の変更は不要です。
 
 ## テスト
 
@@ -108,10 +111,13 @@
   （`~/workspace/custom-connectors/custom.github/bin/github_api.py`
   の `push-new`）で行い、コミット SHA がローカルと一致することを
   検証します。
-- 学習データと重み（`tools/data/` 配下）は git 管理外です。
-  `nnue_weights.json` を `rust/` 直下や実行ファイルの隣など、
-  エンジンが自動で読み込む場所に置きません（置くと評価関数が
-  NNUE に切り替わってしまいます）。
+- 学習データと実験用の重み（`tools/data/` 配下）は git 管理外です。
+  採用された重みだけが `weights/nnue_weights_lv<N>.json` として
+  管理下にあります。`nnue_weights_lv<N>.json` を `rust/` 直下や
+  実行ファイルの隣など、エンジンが自動で読み込む場所に置きません
+  （置くと、その段階の評価が NNUE に切り替わってしまいます。
+  計測で手作り評価を強制する場合は環境変数
+  `SHOGI_NNUE_MODE=off` も使えます）。
 
 ## その他
 

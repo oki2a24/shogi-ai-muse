@@ -33,6 +33,7 @@
 | [ADR-0011](decisions/0011-nnue-tree-growth-countermeasure-design.md) | 2026-12-03 | accepted | nnue, evaluation, search, training | NNUE 再挑戦の対処案： 学習の前に既存 r13 重みで膨張を分解する診断（Phase 0）を置き、結果で探索側の再調整か学習の作り直しかに分岐する |
 | [ADR-0012](decisions/0012-staged-nnue-corpus-expansion.md) | 2026-12-04 | accepted | nnue, training-data, policy | NNUE コーパスの段階的拡大： ADR-0010 の条件 3 を段階式予算（累計 10 万→100 万→300 万局面）で満たし、各段階で測って継続を判断する。生成は Mac と VM で分担 |
 | [ADR-0013](decisions/0013-keep-lishogi-bot-engine-until-anchor-ends.md) | 2026-12-05 | accepted | lishogi, measurement, policy | Lishogi ボットのエンジンは錨測定の終了まで現状（重みなし・実質 Lv5 相当）に固定する。Lv6 採用（EXP-0020）を受けても測定対象を途中で変えない |
+| [ADR-0014](decisions/0014-adopted-weights-in-repo.md) | 2026-12-05 | accepted | difficulty, nnue, distribution, policy | 採用されたNNUE重みは段階別ファイル名（weights/nnue_weights_lv<N>.json）でリポジトリに置く。段階定義が評価器と重みファイル名を持ち、旧汎用名 nnue_weights.json は廃止 |
 
 ## 実験（experiments、却下を含む）
 
