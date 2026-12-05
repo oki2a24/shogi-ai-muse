@@ -1173,6 +1173,25 @@ mod tests {
         assert_eq!(infos[3].3.first(), m.as_ref());
     }
 
+    // why: 読み筋抽出の安い検査は、置換表の衝突時に盤面を壊す手
+    // （相手の駒を動かす、空きマスから動かす、持っていない駒を
+    // 打つ）を弾かなければならない。完全な合法性判定の代わりで
+    // あるため、弾くべき形を固定する。
+    #[test]
+    fn pv_move_plausible_rejects_broken_moves() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        assert!(pv_move_plausible(&board, board.parse_usi_move("7g7f")));
+        // 相手（後手）の歩を動かす手。
+        assert!(!pv_move_plausible(&board, board.parse_usi_move("3c3d")));
+        // 空きマスから動かす手。
+        assert!(!pv_move_plausible(&board, board.parse_usi_move("5e5d")));
+        // 持っていない歩を打つ手。
+        assert!(!pv_move_plausible(&board, board.parse_usi_move("P*5e")));
+        // 歩を持っていれば打てる。
+        let board = Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b P 1");
+        assert!(pv_move_plausible(&board, board.parse_usi_move("P*5e")));
+    }
+
     // why: 3手詰みは静止探索だけでは届かず、本探索の深さと
     // 王手延長が効いていることを示す。
     #[test]
