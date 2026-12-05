@@ -1173,6 +1173,68 @@ mod tests {
         assert_eq!(infos[3].3.first(), m.as_ref());
     }
 
+    // why: 読み筋は置換表を辿って複数手続くはずで、各手はその局面で
+    // 合法でなければならない。辿る条件を壊す変異（即座に止まる、
+    // 衝突したスロットの手を拾う等）はここで検出する。
+    // ミューテーションテスト（2026-12-05）で extract_pv の
+    // 検出漏れが10個中8個あったため追加した。
+    #[test]
+    fn pv_follows_tt_with_legal_moves() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let mut searcher = Searcher::default();
+        let mut last_pv: Vec<u16> = Vec::new();
+        searcher.search_bestmove_with_info(&mut board, 4, None, None, &mut |info| {
+            last_pv = info.pv.clone();
+        });
+        assert!(last_pv.len() >= 2, "pv too short: {last_pv:?}");
+        assert!(last_pv.len() <= 4, "pv longer than depth: {last_pv:?}");
+        let mut pos = Board::from_sfen(STARTPOS_SFEN);
+        for m in &last_pv {
+            assert!(
+                pos.legal_moves().contains(m),
+                "pv move {m} not legal in {}",
+                pos.to_sfen()
+            );
+            pos.make_move(*m);
+        }
+    }
+
+    // why: 合法手がない局面は手番側の負けとして -MATE_SCORE を
+    // 返さなければならない。符号を落とす変異はここで検出する。
+    #[test]
+    fn no_legal_moves_is_mate_score() {
+        let mut board = Board::from_sfen("4k4/4G4/4G4/9/9/9/9/9/4K4 w - 1");
+        let mut searcher = Searcher::default();
+        let (m, score) = searcher.search_bestmove(&mut board, 3, None, None);
+        assert_eq!(m, None);
+        assert_eq!(score, -MATE_SCORE);
+    }
+
+    // why: 十分な時間制限を与えたら探索は深さまで到達しなければ
+    // ならない。締切計算の符号を壊す変異（締切が過去になる）は
+    // 即座に打ち切られるため、ここで検出する。
+    #[test]
+    fn generous_time_limit_reaches_depth() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let mut searcher = Searcher::default();
+        let mut depths = 0;
+        searcher.search_bestmove_with_info(&mut board, 4, Some(5.0), None, &mut |_| {
+            depths += 1;
+        });
+        assert_eq!(depths, 4);
+    }
+
+    // why: ノード制限は上限として働くもので、到達前に探索を
+    // 止めてはならない。不等号を反転する変異はここで検出する。
+    #[test]
+    fn node_limit_does_not_stop_early() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let mut searcher = Searcher::default();
+        searcher.search_bestmove(&mut board, 10, None, Some(200_000));
+        assert!(searcher.nodes > 10_000, "nodes={}", searcher.nodes);
+        assert!(searcher.nodes < 300_000, "nodes={}", searcher.nodes);
+    }
+
     // why: 読み筋抽出の安い検査は、置換表の衝突時に盤面を壊す手
     // （相手の駒を動かす、空きマスから動かす、持っていない駒を
     // 打つ）を弾かなければならない。完全な合法性判定の代わりで
