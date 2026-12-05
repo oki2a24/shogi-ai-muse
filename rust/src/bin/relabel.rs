@@ -7,7 +7,10 @@
 //!
 //! 使い方:
 //!   relabel --data base.jsonl --out deep.jsonl --nodes 100000 \
-//!       --offset 0 --limit 30000
+//!       --offset 0 --limit 30000 [--weights nnue_weights.json] [--f32]
+//!
+//! --weights を与えると NNUE 評価器でラベル付けする（既定は
+//! 尾部量子化＝Lv6 相当、--f32 で f32 推論）。省略時は手作り評価。
 
 use std::io::Write;
 
@@ -58,6 +61,13 @@ fn main() {
     let text = std::fs::read_to_string(&data_path).unwrap();
     let mut out = std::fs::File::create(&out_path).unwrap();
     let mut searcher = Searcher::default();
+    let weights = arg(&args, "--weights", "");
+    if !weights.is_empty() {
+        let quantized_tail = !args.iter().any(|a| a == "--f32");
+        searcher
+            .load_nnue(&weights, quantized_tail)
+            .expect("NNUE重みの読み込みに失敗しました");
+    }
     let mut done = 0usize;
     for line in text.lines().skip(offset) {
         if done >= limit {

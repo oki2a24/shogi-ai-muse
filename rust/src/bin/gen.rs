@@ -12,9 +12,13 @@
 //! 学習目標が探索評価値そのものになるようにする。
 //!
 //! 使い方:
-//!   gen selfplay --games 300 --nodes 3000 --seed 1 --out base.jsonl
+//!   gen selfplay --games 300 --nodes 3000 --seed 1 --out base.jsonl \
+//!       [--weights nnue_weights.json] [--f32]
 //!   gen augment --data base.jsonl --variants 3 --nodes 3000 \
-//!       --seed 2 --out augmented.jsonl
+//!       --seed 2 --out augmented.jsonl [--weights ...] [--f32]
+//!
+//! --weights を与えると NNUE 評価器で対局・ラベル付けする
+//! （既定は尾部量子化＝Lv6 相当、--f32 で f32 推論）。
 
 use std::io::Write;
 
@@ -53,13 +57,38 @@ fn extract_sfen(line: &str) -> Option<String> {
     Some(line[start..end].to_string())
 }
 
+/// 引数から教師の重み指定を取り出す。--weights が無ければ None。
+/// 量子化が既定で、--f32 があれば f32 推論になる。
+fn teacher_weights(args: &[String]) -> Option<(String, bool)> {
+    let weights = arg(args, "--weights", "");
+    if weights.is_empty() {
+        None
+    } else {
+        Some((weights, !args.iter().any(|a| a == "--f32")))
+    }
+}
+
+/// 探索器に教師の重みを反映する（指定が無ければ手作り評価のまま）。
+fn apply_teacher(searcher: &mut Searcher, teacher: &Option<(String, bool)>) {
+    if let Some((path, quantized_tail)) = teacher {
+        searcher
+            .load_nnue(path, *quantized_tail)
+            .expect("NNUE重みの読み込みに失敗しました");
+    }
+}
+
 /// 1局指し、(記録候補, 先手視点の結果) を返す。
 ///
 /// 記録候補は (SFEN, 先手視点の探索評価値) の組。Python版
 /// generate_data.py と同じ記録規則に従う。
-fn play_game(rng: &mut Rng, nodes: u64) -> (Vec<(String, i32)>, f64) {
+fn play_game(
+    rng: &mut Rng,
+    nodes: u64,
+    teacher: &Option<(String, bool)>,
+) -> (Vec<(String, i32)>, f64) {
     let mut board = Board::from_sfen(STARTPOS_SFEN);
     let mut searcher = Searcher::default();
+    apply_teacher(&mut searcher, teacher);
     let mut records = Vec::new();
     let mut seen: Vec<(String, u32)> = Vec::new();
     for _ in 0..6 {
@@ -126,11 +155,12 @@ fn run_selfplay(args: &[String]) {
     let nodes: u64 = arg(args, "--nodes", "3000").parse().unwrap();
     let seed: u64 = arg(args, "--seed", "1").parse().unwrap();
     let out_path = arg(args, "--out", "base.jsonl");
+    let teacher = teacher_weights(args);
     let mut rng = Rng::new(seed);
     let mut file = std::fs::File::create(&out_path).unwrap();
     let mut total = 0usize;
     for game in 0..games {
-        let (records, result) = play_game(&mut rng, nodes);
+        let (records, result) = play_game(&mut rng, nodes, &teacher);
         for (sfen, score) in &records {
             writeln!(
                 file,
@@ -189,6 +219,7 @@ fn run_augment(args: &[String]) {
     let out_path = arg(args, "--out", "augmented.jsonl");
     let mut rng = Rng::new(seed);
     let mut searcher = Searcher::default();
+    apply_teacher(&mut searcher, &teacher_weights(args));
     let text = std::fs::read_to_string(&data_path).unwrap();
     let sources: Vec<String> = text.lines().filter_map(extract_sfen).collect();
     let mut file = std::fs::File::create(&out_path).unwrap();
