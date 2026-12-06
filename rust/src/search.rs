@@ -263,11 +263,11 @@ pub struct Searcher {
     node_limit: Option<u64>,
     evaluator: Evaluator,
     /// NNUE用アキュムレータのスタック。探索の深さに対応する。
-    acc_stack: Vec<Vec<f32>>,
+    acc_stack: Vec<Vec<i32>>,
     /// 使い終わったアキュムレータバッファの再利用プール。
     /// 着手ごとに新規確保すると割り当てが律速になるため、
     /// pop したバッファはここへ戻して使い回す。
-    acc_pool: Vec<Vec<f32>>,
+    acc_pool: Vec<Vec<i32>>,
     /// 探索の構成（Difficulty の段階で切り替わる）。
     pub config: SearchConfig,
 }
@@ -297,7 +297,7 @@ impl Searcher {
     }
 
     /// プールからバッファを取り出し、スタック最上段の複製で満たして返す。
-    fn acc_clone_top(&mut self) -> Vec<f32> {
+    fn acc_clone_top(&mut self) -> Vec<i32> {
         let mut buf = self.acc_pool.pop().unwrap_or_default();
         buf.clear();
         buf.extend_from_slice(self.acc_stack.last().unwrap());
@@ -305,7 +305,7 @@ impl Searcher {
     }
 
     /// アキュムレータの内容をプールのバッファへ複製してスタックへ積む。
-    fn acc_push_copy(&mut self, acc: &[f32]) {
+    fn acc_push_copy(&mut self, acc: &[i32]) {
         let mut buf = self.acc_pool.pop().unwrap_or_default();
         buf.clear();
         buf.extend_from_slice(acc);
@@ -350,8 +350,8 @@ impl Searcher {
         match &self.evaluator {
             Evaluator::Handcrafted => evaluate(board),
             Evaluator::Nnue(net) => match self.acc_stack.last() {
-                Some(acc) => net.forward_acc(acc).round() as i32,
-                None => net.forward_acc(&net.accumulate(board)).round() as i32,
+                Some(acc) => net.forward_acc_q(acc).round() as i32,
+                None => net.forward_acc_q(&net.accumulate_q(board)).round() as i32,
             },
         }
     }
@@ -388,11 +388,11 @@ impl Searcher {
             let king_sq = board.king_square(perspective);
             if !is_drop && !king_move {
                 let f = piece_feature(perspective, king_sq, from as usize, mover);
-                net.acc_add(&mut acc, f, -1.0);
+                net.acc_add_q(&mut acc, f, -1);
             }
             if captured != 0 {
                 let f = piece_feature(perspective, king_sq, to, captured);
-                net.acc_add(&mut acc, f, -1.0);
+                net.acc_add_q(&mut acc, f, -1);
                 let demoted = demote_to(captured.abs());
                 let base = if demoted != 0 {
                     demoted
@@ -405,10 +405,10 @@ impl Searcher {
                         [hand_index(base) as usize] as usize;
                     if pre >= 1 {
                         let f = hand_feature(perspective, is_enemy, order, pre);
-                        net.acc_add(&mut acc, f, -1.0);
+                        net.acc_add_q(&mut acc, f, -1);
                     }
                     let f = hand_feature(perspective, is_enemy, order, pre + 1);
-                    net.acc_add(&mut acc, f, 1.0);
+                    net.acc_add_q(&mut acc, f, 1);
                 }
             }
             if is_drop {
@@ -418,10 +418,10 @@ impl Searcher {
                     let pre = board.hands[if color == SENTE { 0 } else { 1 }]
                         [hand_index(base) as usize] as usize;
                     let f = hand_feature(perspective, is_enemy, order, pre);
-                    net.acc_add(&mut acc, f, -1.0);
+                    net.acc_add_q(&mut acc, f, -1);
                     if pre >= 2 {
                         let f = hand_feature(perspective, is_enemy, order, pre - 1);
-                        net.acc_add(&mut acc, f, 1.0);
+                        net.acc_add_q(&mut acc, f, 1);
                     }
                 }
             }
@@ -432,12 +432,12 @@ impl Searcher {
                     mover
                 };
                 let f = piece_feature(perspective, king_sq, to, placed);
-                net.acc_add(&mut acc, f, 1.0);
+                net.acc_add_q(&mut acc, f, 1);
             }
         }
         board.make_move(m);
         if king_move {
-            let half = net.refresh_half(board, color);
+            let half = net.refresh_half_q(board, color);
             let l1 = net.l1();
             let offset = if color == SENTE { 0 } else { l1 };
             acc[offset..offset + l1].copy_from_slice(&half);
@@ -504,7 +504,7 @@ impl Searcher {
             return (None, -MATE_SCORE);
         }
         let root_acc = match &self.evaluator {
-            Evaluator::Nnue(net) => Some(net.accumulate(board)),
+            Evaluator::Nnue(net) => Some(net.accumulate_q(board)),
             Evaluator::Handcrafted => None,
         };
         if let Some(acc) = &root_acc {
@@ -1481,18 +1481,17 @@ mod tests {
         ))));
         let mut board = Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b G2S2LP2p 1");
         let check = |searcher: &Searcher, board: &Board| {
-            let full = net.accumulate(board);
+            let full = net.accumulate_q(board);
             let top = searcher.acc_stack.last().unwrap();
             for j in 0..full.len() {
-                assert!(
-                    (full[j] - top[j]).abs() < 1e-3,
+                assert_eq!(
+                    full[j], top[j],
                     "acc mismatch at {j}: full={} incremental={}",
-                    full[j],
-                    top[j]
+                    full[j], top[j]
                 );
             }
         };
-        searcher.acc_stack.push(net.accumulate(&board));
+        searcher.acc_stack.push(net.accumulate_q(&board));
         check(&searcher, &board);
         let mut rng = Rng::new(42);
         let mut played = Vec::new();

@@ -558,6 +558,11 @@ pub struct InferenceNet {
     b3: [f32; HIDDEN],
     w4: [f32; HIDDEN],
     b4: f32,
+    /// 第1層の重みを量子化したもの（Q_ACC_SCALE 倍して丸めた
+    /// i32）。整数アキュムレータ（accumulate_q 系）が使う。
+    w1_q: Vec<i32>,
+    /// 第1層のバイアスを量子化したもの。
+    b1_q: Vec<i32>,
     /// 量子化した尾部（有効化した場合のみ）。forward_acc が
     /// こちらを使う。有効化しなければ従来の f32 計算のまま。
     tail: Option<QuantTail>,
@@ -592,10 +597,22 @@ impl InferenceNet {
             }
             out
         }
+        let w1 = cast_flat(&net.w1);
+        let b1 = cast_vec(&net.b1);
+        let w1_q = w1
+            .iter()
+            .map(|v| (v * Q_ACC_SCALE).round() as i32)
+            .collect();
+        let b1_q = b1
+            .iter()
+            .map(|v| (v * Q_ACC_SCALE).round() as i32)
+            .collect();
         InferenceNet {
             l1: net.l1,
-            w1: cast_flat(&net.w1),
-            b1: cast_vec(&net.b1),
+            w1,
+            b1,
+            w1_q,
+            b1_q,
             w2: cast_flat(&net.w2),
             b2: cast_arr(&net.b2),
             w3: cast_arr_rows(&net.w3),
@@ -614,9 +631,10 @@ impl InferenceNet {
     /// 量子化した尾部を有効化する。
     ///
     /// 以後、forward_acc は尾部（128→32→32→1）を整数演算で
-    /// 計算する。アキュムレータ自体は f32 のまま維持し、尾部の
-    /// 入口で i16 へ量子化する（差分更新は既に安く、律速は尾部
-    /// の内積であるため。EXP-0018 / EXP-0020）。
+    /// 計算する。アキュムレータは EXP-0026 以降、探索側が整数
+    /// （i32、Q_ACC_SCALE 単位）で維持し、forward_acc_q から
+    /// 入るのが主経路。forward_acc（f32 入口）は計測用の
+    /// 互換として残す。
     pub fn enable_quantized_tail(&mut self) {
         let tail = QuantTail::from_net(self);
         self.tail = Some(tail);
@@ -664,6 +682,77 @@ impl InferenceNet {
             }
         }
         half
+    }
+
+    /// 局面の整数アキュムレータをゼロから計算する。
+    ///
+    /// 値は Q_ACC_SCALE 倍の量子化単位で持つ。重みを先に丸めて
+    /// から足すため、小数で足してから丸める accumulate とは
+    /// 丸め誤差の分だけずれる（評価への影響は EXP-0026 で測定）。
+    pub fn accumulate_q(&self, board: &Board) -> Vec<i32> {
+        let mut acc = self.b1_q.clone();
+        for f in extract_features(board) {
+            self.acc_add_q(&mut acc, f as usize, 1);
+        }
+        acc
+    }
+
+    /// 指定視点の半分だけを整数で計算し直す（玉が動いたとき用）。
+    pub fn refresh_half_q(&self, board: &Board, perspective: i8) -> Vec<i32> {
+        let l1 = self.l1;
+        let mut half = vec![0i32; l1];
+        for j in 0..l1 {
+            half[j] = self.b1_q[if perspective == SENTE { j } else { l1 + j }];
+        }
+        let king_sq = board.king_square(perspective);
+        for (sq, &piece) in board.squares.iter().enumerate() {
+            if piece == 0 || piece.abs() == KING {
+                continue;
+            }
+            let f = piece_feature(perspective, king_sq, sq, piece);
+            let row = &self.w1_q[f * l1..(f + 1) * l1];
+            for j in 0..l1 {
+                half[j] += row[j];
+            }
+        }
+        for (is_enemy, color) in [(false, perspective), (true, -perspective)] {
+            let hand = &board.hands[if color == SENTE { 0 } else { 1 }];
+            for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+                let count = hand[hand_index(piece_type) as usize] as usize;
+                if count == 0 {
+                    continue;
+                }
+                let f = hand_feature(perspective, is_enemy, i, count);
+                let row = &self.w1_q[f * l1..(f + 1) * l1];
+                for j in 0..l1 {
+                    half[j] += row[j];
+                }
+            }
+        }
+        half
+    }
+
+    /// 整数アキュムレータへ特徴量の重み行を加える（sign=-1で引く）。
+    pub fn acc_add_q(&self, acc: &mut [i32], feature: usize, sign: i32) {
+        let l1 = self.l1;
+        let row = &self.w1_q[feature * l1..(feature + 1) * l1];
+        let half = if feature < INPUT_HALF { 0 } else { l1 };
+        for (dst, v) in acc[half..half + l1].iter_mut().zip(row.iter()) {
+            *dst += sign * v;
+        }
+    }
+
+    /// 整数アキュムレータから後段を計算し、先手視点の評価値を返す。
+    ///
+    /// 量子化した尾部が有効なら、入口の変換は i16 へのクランプ
+    /// だけになる。尾部が無効（f32 推論の計測経路）なら逆量子化
+    /// して従来の計算に渡す。
+    pub fn forward_acc_q(&self, acc_q: &[i32]) -> f32 {
+        if let Some(tail) = &self.tail {
+            return tail.forward_q(acc_q);
+        }
+        let acc: Vec<f32> = acc_q.iter().map(|v| *v as f32 / Q_ACC_SCALE).collect();
+        self.forward_acc(&acc)
     }
 
     /// アキュムレータへ特徴量の重み行を加える（sign=-1.0で引く）。
@@ -828,6 +917,35 @@ impl QuantTail {
             }
             &aq_vec[..]
         };
+        self.forward_aq(aq)
+    }
+
+    /// 整数アキュムレータ（Q_ACC_SCALE 単位）から計算する。
+    ///
+    /// 入口の変換は i16 範囲へのクランプだけで済む。丸めは
+    /// アキュムレータ側で既に行われている。
+    fn forward_q(&self, acc_q: &[i32]) -> f32 {
+        let width = acc_q.len();
+        let mut aq_buf = [0i16; 512];
+        let mut aq_vec: Vec<i16> = Vec::new();
+        let aq: &[i16] = if width <= aq_buf.len() {
+            for k in 0..width {
+                aq_buf[k] = acc_q[k].clamp(-32768, 32767) as i16;
+            }
+            &aq_buf[..width]
+        } else {
+            aq_vec.resize(width, 0);
+            for k in 0..width {
+                aq_vec[k] = acc_q[k].clamp(-32768, 32767) as i16;
+            }
+            &aq_vec[..]
+        };
+        self.forward_aq(aq)
+    }
+
+    /// 量子化済みのアキュムレータ（i16）から尾部を計算する。
+    fn forward_aq(&self, aq: &[i16]) -> f32 {
+        let width = aq.len();
         let mut h1 = [0i16; HIDDEN];
         if avx2_available() {
             for i in 0..HIDDEN {
@@ -1217,6 +1335,66 @@ mod tests {
             let fast = unsafe { dot_i8_i16_avx2(&w, &a) };
             assert_eq!(scalar, fast, "n={n}");
         }
+    }
+
+    #[test]
+    fn 量子化アキュムレータは小数アキュムレータと近似一致する() {
+        // why: 整数アキュムレータは「重みを先に丸めてから足す」ため、
+        // 小数で足してから丸める従来値と丸め誤差の分だけずれる。
+        // そのずれが特徴数の丸め上限（約50特徴×0.5単位）の範囲に
+        // 収まることを固定する。大きくずれるなら量子化の設計ミス。
+        let net = InferenceNet::from_network(&Network::new(7));
+        for sfen in [
+            STARTPOS_SFEN,
+            "8k/9/9/3K5/9/9/9/9/9 b G2S2LP2p 1",
+            "lnsgkgsnl/1r5b1/pppp1pppp/9/2P6/9/PP1PPPPPP/1B5R1/LNSGKGSNL b - 3",
+        ] {
+            let board = Board::from_sfen(sfen);
+            let acc_f = net.accumulate(&board);
+            let acc_q = net.accumulate_q(&board);
+            assert_eq!(acc_f.len(), acc_q.len());
+            for k in 0..acc_f.len() {
+                let deq = acc_q[k] as f64 / Q_ACC_SCALE as f64;
+                assert!(
+                    (deq - acc_f[k] as f64).abs() <= 0.05,
+                    "k={k}: f32={} dequantized={deq}",
+                    acc_f[k]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 量子化アキュムレータの差分更新は全計算と完全一致する() {
+        // why: 整数の加減算は正確なので、差分更新した結果は
+        // ゼロから計算し直した結果とビット単位で一致しなければ
+        // ならない（小数版は誤差を許容していた箇所）。更新経路の
+        // 取り違えをここで検出する。
+        let net = InferenceNet::from_network(&Network::new(7));
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let mut acc = net.accumulate_q(&board);
+        let feats = extract_features(&board);
+        let f = feats[0] as usize;
+        net.acc_add_q(&mut acc, f, -1);
+        net.acc_add_q(&mut acc, f, 1);
+        assert_eq!(acc, net.accumulate_q(&board));
+    }
+
+    #[test]
+    fn 整数アキュムレータ経由の尾部は小数経由と完全一致する() {
+        // why: 尾部の入口の変換（小数→i16）を、アキュムレータ側で
+        // 丸めた値から作る経路に替えても、同じ丸め値からは同じ
+        // 評価値が返ることを固定する。量子化尾部の計算そのものが
+        // 変わっていないことの保証。
+        let mut net = InferenceNet::from_network(&Network::new(7));
+        net.enable_quantized_tail();
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let acc_f = net.accumulate(&board);
+        let acc_q: Vec<i32> = acc_f
+            .iter()
+            .map(|v| (v * Q_ACC_SCALE).round() as i32)
+            .collect();
+        assert_eq!(net.forward_acc(&acc_f), net.forward_acc_q(&acc_q));
     }
 
     #[test]
