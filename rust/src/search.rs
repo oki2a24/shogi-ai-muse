@@ -174,6 +174,19 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv6.json"),
     },
+    // Lv7: 量子化NNUE評価（Lv6自身のラベルでファインチューニングした
+    // 重み、EXP-0023で採用）。探索の構成はLv6と同じ。重みファイルが
+    // 読み込めない場合は手作り評価にフォールバックする。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv7.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -1020,13 +1033,25 @@ mod tests {
     // Lv6の再現性が失われるため固定する。
     #[test]
     fn difficulty_lv6_search_config_equals_lv5() {
-        assert_eq!(difficulty_count(), 6);
         assert_eq!(difficulty_config(6), difficulty_config(5));
         assert_eq!(
             difficulty_level(6).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv6.json")
         );
         assert_eq!(difficulty_level(5).evaluator, LevelEvaluator::Handcrafted);
+    }
+
+    // why: Lv7は評価器だけがLv6と違い、探索の構成は同一である
+    // （EXP-0023の採用構成）。Lv6の固定（上のテスト）と対で、
+    // 段階表の同値が崩れて過去の強さの再現性が失われないようにする。
+    #[test]
+    fn difficulty_lv7_search_config_equals_lv6() {
+        assert_eq!(difficulty_count(), 7);
+        assert_eq!(difficulty_config(7), difficulty_config(6));
+        assert_eq!(
+            difficulty_level(7).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv7.json")
+        );
     }
 
     // why: NNUE段階の重みファイル名がレベルと1対1で対応しないと、
