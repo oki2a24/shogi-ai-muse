@@ -66,6 +66,7 @@
 | [EXP-0024](experiments/0024-l1-width-128.md) | 2026-12-06 | rejected | nnue, evaluation, training, capacity | L1幅 64→128：固定60kノードでは Lv7 に 13–7 と勝ち越したが、300ms では 6–13・1分と敗れ棄却。質は上がるが推論コスト（ノード数 約22%減）が実時間で上回った。幅の実行時化の基盤は残す |
 | [EXP-0025](experiments/0025-avx2-tail-and-width128-rejudge.md) | 2026-12-06 | kept | nnue, evaluation, performance, capacity | 尾部の内積を AVX2 化（幅64: 1274→698ns、幅128: 2255→1014ns、評価値はビット一致）。幅128を再判定し 300ms で Lv7 に 13–7 と勝ち越し、Lv8 として採用。高速化だけの新旧Lv7対決は 10–10（ノード数 約10%増） |
 | [EXP-0026](experiments/0026-vnni-rejection-and-quantized-accumulator.md) | 2026-12-06 | kept | nnue, evaluation, performance | VNNI（VPDPWSSD）はビット一致したがこの VM では AVX2 の約1.8倍遅く棄却。量子化アキュムレータ（i32 維持）は評価誤差 平均0.27cp、ベンチ約1割高速化、60局で有意差なしのため基盤改善として採用 |
+| [EXP-0027](experiments/0027-search-mutation-audit-round20.md) | 2026-12-06 | kept | testing, mutation | search.rs 監査（2回とも再起動で中断、約710行まで）。変更範囲の実質的な検出漏れ4件にテストを追加（acc_push_copy、TT空エントリ、同種持ち駒での取り×2）、等価変異3件を確定。残りは未変更の探索中核の従来水準と711行以降の未検証（既知の盲点） |
 
 ## 教訓（lessons）
 
