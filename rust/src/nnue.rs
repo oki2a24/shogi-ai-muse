@@ -829,30 +829,117 @@ impl QuantTail {
             &aq_vec[..]
         };
         let mut h1 = [0i16; HIDDEN];
-        for i in 0..HIDDEN {
-            let mut sum = self.b2[i];
-            let row = &self.w2[i * width..(i + 1) * width];
-            for k in 0..width {
-                sum += row[k] as i32 * aq[k] as i32;
+        if avx2_available() {
+            for i in 0..HIDDEN {
+                let row = &self.w2[i * width..(i + 1) * width];
+                let sum = self.b2[i] + dot_i8_i16_fast(row, aq);
+                h1[i] = requant_i16(sum, self.mult_h1);
             }
-            let q = ((sum as i64 * self.mult_h1 + Q_ROUND) >> Q_SHIFT) as i32;
-            h1[i] = q.clamp(0, 32767) as i16;
+        } else {
+            // AVX2 がない環境向け：4行まとめて処理し、活性化の
+            // 読み込みを共有して命令レベルの並列性を引き出す。
+            for quad in 0..HIDDEN / 4 {
+                let i = quad * 4;
+                let row0 = &self.w2[i * width..(i + 1) * width];
+                let row1 = &self.w2[(i + 1) * width..(i + 2) * width];
+                let row2 = &self.w2[(i + 2) * width..(i + 3) * width];
+                let row3 = &self.w2[(i + 3) * width..(i + 4) * width];
+                let mut sum0 = self.b2[i];
+                let mut sum1 = self.b2[i + 1];
+                let mut sum2 = self.b2[i + 2];
+                let mut sum3 = self.b2[i + 3];
+                for k in 0..width {
+                    let a = aq[k] as i32;
+                    sum0 += row0[k] as i32 * a;
+                    sum1 += row1[k] as i32 * a;
+                    sum2 += row2[k] as i32 * a;
+                    sum3 += row3[k] as i32 * a;
+                }
+                for (j, sum) in [sum0, sum1, sum2, sum3].iter().enumerate() {
+                    h1[i + j] = requant_i16(*sum, self.mult_h1);
+                }
+            }
         }
         let mut h2 = [0i16; HIDDEN];
         for i in 0..HIDDEN {
-            let mut sum = self.b3[i];
-            for k in 0..HIDDEN {
-                sum += self.w3[i][k] as i32 * h1[k] as i32;
-            }
-            let q = ((sum as i64 * self.mult_h2 + Q_ROUND) >> Q_SHIFT) as i32;
-            h2[i] = q.clamp(0, 32767) as i16;
+            let sum = self.b3[i] + dot_i8_i16_fast(&self.w3[i], &h1);
+            h2[i] = requant_i16(sum, self.mult_h2);
         }
-        let mut sum = 0i32;
-        for k in 0..HIDDEN {
-            sum += self.w4[k] as i32 * h2[k] as i32;
-        }
+        let sum = dot_i8_i16_fast(&self.w4, &h2);
         self.b4 + sum as f32 * self.out_scale
     }
+}
+
+/// AVX2 が実行時に使えるかどうかを返す。
+fn avx2_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// 内積結果を次の層の量子化単位へ戻し、ReLU でクランプする。
+fn requant_i16(sum: i32, mult: i64) -> i16 {
+    let q = ((sum as i64 * mult + Q_ROUND) >> Q_SHIFT) as i32;
+    q.clamp(0, 32767) as i16
+}
+
+/// i8 重みと i16 活性化の内積を i32 で返す（実行時に AVX2 を
+/// 検出したら AVX2 版、そうでなければスカラ版）。
+///
+/// どちらの版も整数演算だけで、加算の順序が違うだけなので
+/// 結果はビット単位で一致する（部分和の絶対値は全体の絶対値和
+/// 以下に収まり、スカラ版が前提とする i32 への収まりを共有する）。
+fn dot_i8_i16_fast(w: &[i8], a: &[i16]) -> i32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            return unsafe { dot_i8_i16_avx2(w, a) };
+        }
+    }
+    let mut sum = 0i32;
+    for k in 0..w.len() {
+        sum += w[k] as i32 * a[k] as i32;
+    }
+    sum
+}
+
+/// i8 重みと i16 活性化の内積（AVX2 版）。
+///
+/// 重みを i16 へ符号拡張し、madd で隣接ペアの積和を i32 に
+/// 蓄積する。16 要素ごとに処理し、余りはスカラで処理する。
+///
+/// # Safety
+/// 呼び出し側は AVX2 が使えることを実行時検出で確認すること。
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_i8_i16_avx2(w: &[i8], a: &[i16]) -> i32 {
+    use std::arch::x86_64::*;
+    let n = w.len();
+    let mut acc = _mm256_setzero_si256();
+    let mut k = 0;
+    while k + 16 <= n {
+        let wv = _mm_loadu_si128(w.as_ptr().add(k) as *const __m128i);
+        let w16 = _mm256_cvtepi8_epi16(wv);
+        let av = _mm256_loadu_si256(a.as_ptr().add(k) as *const __m256i);
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(w16, av));
+        k += 16;
+    }
+    let hi = _mm256_extracti128_si256::<1>(acc);
+    let lo = _mm256_castsi256_si128(acc);
+    let s128 = _mm_add_epi32(lo, hi);
+    let h = _mm_hadd_epi32(s128, s128);
+    let h = _mm_hadd_epi32(h, h);
+    let mut sum = _mm_cvtsi128_si32(h);
+    while k < n {
+        sum += w[k] as i32 * a[k] as i32;
+        k += 1;
+    }
+    sum
 }
 
 /// 重みJSONを読むための最小限のJSON値。
@@ -1102,6 +1189,34 @@ mod tests {
         let features = extract_features(&board);
         let diff = (net.forward(&features) - loaded.forward(&features)).abs();
         assert!(diff < 0.01, "diff {diff}");
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2内積はスカラ内積とビット単位で一致する() {
+        // why: AVX2 経路は高速化のための置き換えであり、評価値が
+        // 1でも変われば対局結果が変わってしまう。並べ替えを含む
+        // 整数演算でも、スカラ版と完全一致することを固定する。
+        // 16 の倍数でない長さ（余り処理）も含めて確認する。
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut rng = Rng::new(12345);
+        for n in [0usize, 1, 7, 15, 16, 17, 31, 32, 33, 128, 255, 256, 257] {
+            let w: Vec<i8> = (0..n)
+                .map(|_| ((rng.next_u64() % 255) as i32 - 127) as i8)
+                .collect();
+            let a: Vec<i16> = (0..n)
+                .map(|_| ((rng.next_u64() % 60000) as i32 - 30000) as i16)
+                .collect();
+            let scalar: i32 = w
+                .iter()
+                .zip(a.iter())
+                .map(|(x, y)| *x as i32 * *y as i32)
+                .sum();
+            let fast = unsafe { dot_i8_i16_avx2(&w, &a) };
+            assert_eq!(scalar, fast, "n={n}");
+        }
     }
 
     #[test]
