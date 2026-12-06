@@ -8,18 +8,35 @@
 # 完了したシャードは再実行時にスキップされるため、中断しても
 # 同じコマンドで再開できる。出力は mac-out/ に置かれる。
 # 成果物はデータ用ブランチで戻す（手順は PLAN の夜間総括参照）。
-set -eu
+#
+# 注意：コーパス本体（tools/data/）は git 管理外のため、対象スライスは
+# データ用ブランチ data/round23-mac の round23-data/ から取得する。
+# スライスの行数が 1,200,000 でなければ異常終了する（空データで
+# 静かに成功してしまう事故の再発防止）。
+set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
+TOTAL=1200000
+SHARD=300000
 mkdir -p mac-out
-if [ ! -f mac-out/slice.jsonl ]; then
-  zcat tools/data/round18_corpus.jsonl.gz | sed -n '240001,1440000p' > mac-out/slice.jsonl
+slice_lines=0
+[ -f mac-out/slice.jsonl ] && slice_lines=$(wc -l < mac-out/slice.jsonl)
+if [ "$slice_lines" -ne $TOTAL ]; then
+  rm -f mac-out/slice.jsonl
+  git fetch origin data/round23-mac
+  : > mac-out/slice.jsonl
+  for i in 0 1 2 3; do
+    git show "origin/data/round23-mac:round23-data/round23_slice_shard${i}.jsonl.gz" \
+      | gunzip >> mac-out/slice.jsonl
+  done
+fi
+if [ "$(wc -l < mac-out/slice.jsonl)" -ne $TOTAL ]; then
+  echo "ERROR: slice line count mismatch" >&2
+  exit 1
 fi
 (cd rust && cargo build --release)
 
-TOTAL=1200000
-SHARD=300000
 run_shard() {
   i=$1
   off=$((i * SHARD))
