@@ -1467,6 +1467,31 @@ mod tests {
         assert_eq!(score, 0);
     }
 
+    // why: acc_push_copy が無言で何もしなくなると、ルートの
+    // アキュムレータが積まれず、評価は毎回全計算のフォール
+    // バックで正しく見えてしまう（値が同じで遅いだけになる）。
+    // ミューテーション監査（EXP-0027）で検出漏れになったため、
+    // 「複製が積まれ、元の変更に影響されない」ことを直接固定する。
+    #[test]
+    fn acc_push_copy_pushes_an_independent_copy() {
+        let mut searcher = Searcher::default();
+        let acc = vec![10, -20, 30];
+        searcher.acc_push_copy(&acc);
+        assert_eq!(searcher.acc_stack.len(), 1);
+        assert_eq!(searcher.acc_stack.last().unwrap(), &acc);
+        searcher.acc_pop();
+        assert!(searcher.acc_stack.is_empty());
+    }
+
+    // why: 置換表の空エントリの深さは、どの実エントリよりも
+    // 浅くなければならない（深さ比較で空が勝つと未保存の手を
+    // 読んでしまう）。ミューテーション監査（EXP-0027）で
+    // 「-1 の符号を消す」変異が検出漏れになったため固定する。
+    #[test]
+    fn tt_empty_entry_has_negative_depth() {
+        assert_eq!(TTEntry::EMPTY.depth, -1);
+    }
+
     // why: NNUEの差分アキュムレータが、全計算したアキュムレータと
     // 常に一致しなければ、探索中の評価が静かに壊れる。玉の移動・
     // 駒を取る手・打つ手が頻出する疎な局面でランダムに指し進め、
