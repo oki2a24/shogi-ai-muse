@@ -58,8 +58,8 @@
   .sec-head h2{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:22px;margin:0}
   .sec-head p{margin:0;color:var(--muted);font-size:13.5px}
   /* ladder */
-  .ladder{display:grid;grid-template-columns:repeat(8,1fr);gap:6px}
-  @media(max-width:760px){.ladder{grid-template-columns:repeat(4,1fr)}}
+  .ladder{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+  @media(max-width:760px){.ladder{grid-template-columns:repeat(3,1fr)}}
   .lv-btn{min-height:64px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:10px 6px 8px;text-align:center;border-radius:2px;position:relative}
   .lv-btn .n{font-family:"Hiragino Mincho ProN",serif;font-size:20px;font-weight:700;display:block;line-height:1.1}
   .lv-btn .t{font-size:11px;color:var(--muted);display:block;margin-top:3px;line-height:1.3}
@@ -125,21 +125,21 @@
   <div class="strip">
     <span><span class="dot"></span><b>Lishogi ボット稼働中</b> — rated・realTime のチャレンジ待ち</span>
     <span>公開リポジトリ: <a href="https://github.com/oki2a24/shogi-ai-muse" target="_blank" rel="noopener">oki2a24/shogi-ai-muse</a></span>
-    <span>スナップショット: <b>2026年12月6日</b>時点（ラウンド20 / EXP-0026 まで）</span>
+    <span>スナップショット: <b>2026年12月7日</b>時点（夜間自律ラウンド / EXP-0029 まで）</span>
   </div>
 
   <!-- HERO: current strongest -->
   <div class="hero">
     <div class="hero-main">
-      <h1>現在の最強は <span class="lv">Lv8</span> —<br>幅128の量子化NNUE</h1>
-      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。</p>
+      <h1>現在の最強は <span class="lv">Lv10</span> —<br>幅128の量子化NNUE</h1>
+      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。夜間自律ラウンドで、教師の世代交代によるファインチューニングが2世代連続で実を結びました。</p>
       <dl class="hero-facts">
         <div><dt>評価器</dt><dd>量子化 NNUE <small>（L1幅 128）</small></dd></div>
-        <div><dt>採用</dt><dd>2026-12-06 <small>EXP-0025</small></dd></div>
-        <div><dt>重みファイル</dt><dd>nnue_weights_lv8.json <small>約 9.9 MB</small></dd></div>
+        <div><dt>採用</dt><dd>2026-12-07 <small>EXP-0029</small></dd></div>
+        <div><dt>重みファイル</dt><dd>nnue_weights_lv10.json <small>約 9.5 MB</small></dd></div>
         <div><dt>探索</dt><dd>Lv5 の構成 <small>＋ NMP / LMR / SEE 順序付け</small></dd></div>
-        <div><dt>速度（中盤ベンチ）</dt><dd>約 410k ノード/秒 <small>量子化アキュムレータ採用後</small></dd></div>
-        <div><dt>判定</dt><dd>300ms × 20局で Lv7 に <small>13勝7敗</small></dd></div>
+        <div><dt>重みの作り方</dt><dd>Lv9 の自己対局データで <small>ファインチューニング</small></dd></div>
+        <div><dt>判定</dt><dd>300ms × 20局で Lv9 に <small>12勝8敗</small></dd></div>
       </dl>
     </div>
     <div class="hero-side">
@@ -156,7 +156,7 @@
         <i>香</i><i>桂</i><i>銀</i><i>金</i><i>玉</i><i>金</i><i>銀</i><i>桂</i><i>香</i>
       </div>
       <div class="eval-row" aria-label="レベル別の開始局面評価値">
-        <span>Lv5 <b>0</b></span><span>Lv6 <b>+1</b></span><span>Lv7 <b>+3</b></span><span>Lv8 <b>−6</b></span>
+        <span>Lv5 <b>0</b></span><span>Lv6 <b>+1</b></span><span>Lv7 <b>+3</b></span><span>Lv8 <b>−5</b></span><span>Lv9 <b>+52</b></span><span>Lv10 <b>−39</b></span>
       </div>
       <p class="caption">レベルごとに評価値が分かれることで、各レベルの重みが正しく効いていることを実機で確認しています（単位: cp）。</p>
     </div>
@@ -164,10 +164,10 @@
 
   <!-- LEVELS -->
   <section aria-labelledby="h-levels">
-    <div class="sec-head"><h2 id="h-levels">レベルの変遷 Lv1 – Lv8</h2><p>新しい最強が生まれるたびに次のレベルとして追加し、過去のレベルは改番も削除もしない — それがこのプロジェクトの約束です。タップで詳細を表示します。</p></div>
+    <div class="sec-head"><h2 id="h-levels">レベルの変遷 Lv1 – Lv10</h2><p>新しい最強が生まれるたびに次のレベルとして追加し、過去のレベルは改番も削除もしない — それがこのプロジェクトの約束です。タップで詳細を表示します。</p></div>
     <div class="ladder" role="tablist" aria-label="レベル一覧" id="ladder"></div>
     <div class="lv-detail" id="lvDetail" role="tabpanel"></div>
-    <p style="color:var(--muted);font-size:13px;margin:10px 2px 0">レベルの定義はコード上の <code>DIFFICULTY_LEVELS</code>（<code>rust/src/search.rs</code>）が唯一の正本で、各行は「探索の構成 ＋ 評価器 ＋ 重みファイル名」の組です。Lv1〜Lv5 は重みファイルがあっても常に PST 評価で動き、Lv6〜Lv8 は量子化 NNUE の重みが読み込めない場合に Lv5 として振る舞います。</p>
+    <p style="color:var(--muted);font-size:13px;margin:10px 2px 0">レベルの定義はコード上の <code>DIFFICULTY_LEVELS</code>（<code>rust/src/search.rs</code>）が唯一の正本で、各行は「探索の構成 ＋ 評価器 ＋ 重みファイル名」の組です。Lv1〜Lv5 は重みファイルがあっても常に PST 評価で動き、Lv6〜Lv10 は量子化 NNUE の重みが読み込めない場合に Lv5 として振る舞います。Lv9・Lv10 では探索の構成は Lv5 系のまま、評価器の重みだけが世代交代しています。</p>
   </section>
 
   <!-- EXPERIMENTS -->
@@ -180,6 +180,8 @@
       <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
     </div>
     <div class="exp-list" id="expList">
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0029<small>2026-12-07</small></div><div class="exp-body"><h3>Lv9 教師ファインチューニング（自己対局）→ Lv10</h3><p>Lv9 同士の自己対局 <b>1,600局</b> から <b>94,529局面</b> を生成し、Lv9 でリラベルしてファインチューニング（holdout <b>1.9122 → 1.6089</b>）。選別（固定60kノード）は <b>11勝9敗</b>、300ms 判定で Lv9 に <b>12勝8敗</b> と勝ち越し、<b>Lv10 として採用</b>しました。教師の世代交代が2世代連続で再現した一方、勝ち越し幅は EXP-0028 の 14勝5敗1分から縮小しており、利得は逓減傾向です。</p></div><span class="badge adopt">採用 → Lv10</span></article>
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0028<small>2026-12-07</small></div><div class="exp-body"><h3>Lv8 教師ファインチューニング → Lv9</h3><p>Lv8 で round18 コーパスの <b>120,000局面</b> をリラベルし、Lv8 の重みからファインチューニング（holdout <b>1.6872 → 1.5856</b>）。選別（固定60kノード）は <b>11勝9敗</b>、300ms 判定で Lv8 に <b>14勝5敗1分</b> と勝ち越し、<b>Lv9 として採用</b>しました。Lv6→Lv7 で効いた「現行最強自身を教師にする」レシピが、幅128の世代でも再現しました。</p></div><span class="badge adopt">採用 → Lv9</span></article>
       <article class="exp" data-kind="infra"><div class="id">EXP-0027<small>ラウンド20</small></div><div class="exp-body"><h3>search.rs のミューテーション監査（EXP-0026 ラウンド分）</h3><p>2回の部分実行（どちらも実行環境の再起動で中断、途中結果は保全）で <b>約710行目まで</b> 到達。今回の変更範囲（アキュムレータ周辺）の実質的な検出漏れ <b>4件すべて</b> にテストを追加しました（acc_push_copy、TT空エントリの深さ、同種の駒を持ち駒に持った状態での取り ×2）。検出漏れのうち <b>3件は等価な変異</b>（±1 の色に対する * と / の入れ替え）で検出不能と確定。残りは変更していない探索中核の従来水準の検出漏れと、<b>711行目以降の未検証範囲（既知の盲点）</b> です。これによりラウンド20（VNNI棄却＋量子化アキュムレータ採用＋監査）は完了しました。</p></div><span class="badge infra">監査完了</span></article>
       <article class="exp" data-kind="adopt"><div class="id">EXP-0026<small>ラウンド20</small></div><div class="exp-body"><h3>量子化アキュムレータ（差分更新の整数化）</h3><p>探索側のアキュムレータを f32 から i32 維持に変更。評価誤差はコーパス2,000局面で<b>平均 0.27cp・最大 1.3cp</b> と無視できる水準。ベンチで Lv8 が中盤 <b>約370k → 410k ノード/秒</b> と約1割高速化。60局判定は 28勝31敗1分で有意差なしのため、速度の基盤改善として採用。<b>レベルの定義は不変、最強は Lv8 のまま</b>です。</p></div><span class="badge infra">基盤として採用</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0026<small>ラウンド20</small></div><div class="exp-body"><h3>AVX-512 VNNI による尾部の高速化</h3><p>実装してスカラ版とのビット一致テストも通しましたが、実測では尾部（幅128）が <b>1,905ns</b> と AVX2 経路（約1,050ns）の<b>約1.8倍遅く</b>なりました。仮想化・共有CPU環境では512ビット命令が重くなるためで、コードは全て撤回。実行環境が変われば再評価に値します。</p></div><span class="badge reject">棄却</span></article>
@@ -256,7 +258,7 @@
 
   <footer>
     <span>正本はリポジトリ（コード・docs/history・ADR）にあります。このページはそれを読むための窓です。</span>
-    <span>最終反映: 2026-12-06（EXP-0026 まで）</span>
+    <span>最終反映: 2026-12-07（EXP-0029 まで）</span>
   </footer>
 </div>
 
@@ -267,17 +269,19 @@
     {n:2,tag:"PST",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"Lv1 から改良した探索構成",exp:"—",desc:"当時の最強として凍結された構成。レベルの定義（探索構成＋評価器＋重み）はコード上の DIFFICULTY_LEVELS が正本で、過去の構成はいつでも再現できるよう残されています。"},
     {n:3,tag:"PST",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"探索の改良を積み重ねた構成",exp:"—",desc:"PST 評価のまま探索側の改良で強くしていった時期の最強構成。詳細な実験経過はリポジトリの docs/history/（ラウンド1〜15）に保管されています。"},
     {n:4,tag:"PST",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"PST 時代後期の構成",exp:"—",desc:"PST で到達できる強さを詰めていった時期の最強構成。次の Lv5 が PST の到達点となり、その探索構成が NNUE 時代（Lv6〜Lv8）にも引き継がれます。"},
-    {n:5,tag:"PST・最終",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"NNUE 時代の土台となる探索構成",exp:"EXP-0012 でラダー測定",desc:"PST 評価のチャンピオン。Lishogi のボットは測定の解釈可能性を保つため、今もこの Lv5 相当（重みなし）で凍結されています。Lv6〜Lv8 の探索構成はこの Lv5 のものと同一です。開始局面の評価値は 0。"},
+    {n:5,tag:"PST・最終",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"NNUE 時代の土台となる探索構成",exp:"EXP-0012 でラダー測定",desc:"PST 評価のチャンピオン。Lishogi のボットは測定の解釈可能性を保つため、今もこの Lv5 相当（重みなし）で凍結されています。Lv6〜Lv10 の探索構成はこの Lv5 のものと同一です。開始局面の評価値は 0。"},
     {n:6,tag:"NNUE 幅64",eval:"量子化 NNUE（Stage 3）",weights:"nnue_weights_lv6.json（約4.8MB）",search:"Lv5 と同一",exp:"EXP-0020 で採用",desc:"量子化 NNUE が初めて最強になった転機のレベル。PST の時代がここで終わりました。開始局面の評価値は +1。重みが読み込めない環境では Lv5 として振る舞います。"},
     {n:7,tag:"NNUE 幅64",eval:"量子化 NNUE（Lv6 の自己ラベルで微調整）",weights:"nnue_weights_lv7.json（約4.8MB）",search:"Lv5 と同一",exp:"EXP-0023 で採用",desc:"Lv6 自身が付け直したラベルでファインチューニングした評価器を持つ、前世代の最強。幅128の実験（EXP-0024 / 0025）はすべてこの Lv7 を基準に判定されました。開始局面の評価値は +3。"},
-    {n:8,tag:"NNUE 幅128・現最強",eval:"量子化 NNUE（L1幅 128）",weights:"nnue_weights_lv8.json（約9.9MB）",search:"Lv5 と同一 ＋ NMP / LMR / SEE 順序付け",exp:"EXP-0025 で採用（2026-12-06）",desc:"現在地。固定ノードでは質の向上が見えていた幅128を、AVX2 による尾部の高速化で実時間でも勝てるようにして採用しました。300ms × 20局で Lv7 に 13勝7敗。その後の量子化アキュムレータ（EXP-0026）で約1割速くなりましたが、レベルの定義は変わらないため Lv8 のままです。開始局面の評価値は −6。"}
+    {n:8,tag:"NNUE 幅128",eval:"量子化 NNUE（L1幅 128）",weights:"nnue_weights_lv8.json（約9.5MB）",search:"Lv5 と同一 ＋ NMP / LMR / SEE 順序付け",exp:"EXP-0025 で採用（2026-12-06）",desc:"固定ノードでは質の向上が見えていた幅128を、AVX2 による尾部の高速化で実時間でも勝てるようにして採用しました。300ms × 20局で Lv7 に 13勝7敗。その後の量子化アキュムレータ（EXP-0026）で約1割速くなりましたが、レベルの定義は変わらないため Lv8 のままでした。開始局面の評価値は −5。次の Lv9 の教師になりました。"},
+    {n:9,tag:"NNUE 幅128",eval:"量子化 NNUE（Lv8 のラベルで微調整）",weights:"nnue_weights_lv9.json（約9.5MB）",search:"Lv5 と同一",exp:"EXP-0028 で採用（2026-12-07）",desc:"Lv8 自身を教師にするレシピの再適用。Lv8 で round18 コーパスの 120,000 局面をリラベルし、Lv8 の重みからファインチューニングしました（holdout 1.6872 → 1.5856）。選別 11勝9敗、300ms × 20局で Lv8 に 14勝5敗1分。探索の構成は Lv5 系のまま、重みだけが世代交代しています。開始局面の評価値は +52。"},
+    {n:10,tag:"NNUE 幅128・現最強",eval:"量子化 NNUE（Lv9 の自己対局データで微調整）",weights:"nnue_weights_lv10.json（約9.5MB）",search:"Lv5 と同一",exp:"EXP-0029 で採用（2026-12-07）",desc:"現在地。Lv9 同士の自己対局 1,600 局から生成した 94,529 局面を Lv9 でリラベルし、ファインチューニングしました（holdout 1.9122 → 1.6089）。選別 11勝9敗、300ms × 20局で Lv9 に 12勝8敗。教師の世代交代は2世代連続で再現しましたが、勝ち越し幅は縮小し、利得は逓減傾向です。開始局面の評価値は −39。"}
   ];
   var ladder=document.getElementById('ladder'), detail=document.getElementById('lvDetail');
   levels.forEach(function(lv,i){
     var b=document.createElement('button');
     b.type='button'; b.className='lv-btn'; b.setAttribute('role','tab');
-    b.setAttribute('aria-selected', lv.n===8?'true':'false');
-    b.innerHTML=(lv.n===8?'<span class="now">現在の最強</span>':'')+'<span class="n">Lv'+lv.n+'</span><span class="t">'+lv.tag+'</span>';
+    b.setAttribute('aria-selected', lv.n===10?'true':'false');
+    b.innerHTML=(lv.n===10?'<span class="now">現在の最強</span>':'')+'<span class="n">Lv'+lv.n+'</span><span class="t">'+lv.tag+'</span>';
     b.addEventListener('click',function(){ select(lv.n); });
     ladder.appendChild(b);
   });
@@ -288,7 +292,7 @@
       '<dl><div><dt>評価器</dt><dd>'+lv.eval+'</dd></div><div><dt>重み</dt><dd>'+lv.weights+'</dd></div><div><dt>探索</dt><dd>'+lv.search+'</dd></div></dl>'+
       '<p>'+lv.desc+'</p>';
   }
-  select(8);
+  select(10);
   // experiment filters
   var btns=document.querySelectorAll('.filters button');
   var exps=document.querySelectorAll('#expList .exp');
