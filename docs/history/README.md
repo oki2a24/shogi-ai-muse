@@ -63,6 +63,7 @@
 | [EXP-0021](experiments/0021-search-mutation-baseline.md) | 2026-12-05 | kept | testing, mutation | search.rs ミューテーション再測定： 検出漏れ 184/510（36%、前回 175/465 と同水準）。同日追加の extract_pv が 8/10 漏れていたため、読み筋の合法性などテスト4件を追加 |
 | [EXP-0022](experiments/0022-ladder-with-lv6.md) | 2026-12-06 | kept | difficulty, benchmarking, elo | Lv6 を含むラダー再測定（各60局・300ms）： Lv3/Lv4 逆転が再現（Lv4 が −64）、Lv6 は Lv5 に +35、Lv1 に +168。段階は単調な階段ではない位置づけを維持 |
 | [EXP-0023](experiments/0023-lv6-teacher-finetune.md) | 2026-12-06 | kept | nnue, evaluation, training | Lv6自身を教師にリラベルした476,892局面で Stage 3 重みをファインチューニング。選別 10–10、300ms で Lv6 に 12–8 と勝ち越し、Lv7 として採用。推論速度は量子化形のまま不変 |
+| [EXP-0024](experiments/0024-l1-width-128.md) | 2026-12-06 | rejected | nnue, evaluation, training, capacity | L1幅 64→128：固定60kノードでは Lv7 に 13–7 と勝ち越したが、300ms では 6–13・1分と敗れ棄却。質は上がるが推論コスト（ノード数 約22%減）が実時間で上回った。幅の実行時化の基盤は残す |
 
 ## 教訓（lessons）
 
