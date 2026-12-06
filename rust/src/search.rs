@@ -201,6 +201,20 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv8.json"),
     },
+    // Lv9: 量子化NNUE評価（Lv8自身のラベルでファインチューニング
+    // した幅128の重み、EXP-0028で採用）。探索の構成はLv8と同じ。
+    // 重みファイルが読み込めない場合は手作り評価にフォール
+    // バックする。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv9.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -1104,11 +1118,23 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv8_search_config_equals_lv7() {
-        assert_eq!(difficulty_count(), 8);
         assert_eq!(difficulty_config(8), difficulty_config(7));
         assert_eq!(
             difficulty_level(8).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv8.json")
+        );
+    }
+
+    // why: Lv9は評価器だけがLv8と違い、探索の構成は同一である
+    // （EXP-0028の採用構成）。段階数の固定も含め、Lv8の固定と
+    // 対で段階表の同値が崩れないようにする。
+    #[test]
+    fn difficulty_lv9_search_config_equals_lv8() {
+        assert_eq!(difficulty_count(), 9);
+        assert_eq!(difficulty_config(9), difficulty_config(8));
+        assert_eq!(
+            difficulty_level(9).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv9.json")
         );
     }
 
