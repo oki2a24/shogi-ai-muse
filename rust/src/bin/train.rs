@@ -164,6 +164,68 @@ fn random_child(board: &Board, rng: &mut Rng) -> Option<(Vec<u32>, f64)> {
     Some((extract_features(&child), d))
 }
 
+/// 学習中の最良重みの追跡とチェックポイント保存。
+///
+/// ホールドアウト損失が改善するたびに、その時点の重みを保存先へ
+/// 即時に書き出す。学習プロセスが実行環境の再起動などで中断され
+/// ても、最良の重みがファイルに残るための仕組み。
+struct BestTracker {
+    /// これまでの最小のホールドアウト損失。
+    best_holdout: f64,
+    /// 最良だった時点の重みの控え（終了時の復元用）。
+    best_state: Option<Network>,
+    /// 最良だったエポック番号（1始まり）。
+    best_epoch: usize,
+}
+
+impl BestTracker {
+    /// 空のトラッカーを作る。
+    fn new() -> Self {
+        BestTracker {
+            best_holdout: f64::INFINITY,
+            best_state: None,
+            best_epoch: 0,
+        }
+    }
+
+    /// 1エポック分の結果を観測する。
+    ///
+    /// ホールドアウト損失が改善していれば最良状態を更新し、
+    /// 保存先が指定されていれば重みをその場で書き出す。
+    fn observe(
+        &mut self,
+        network: &Network,
+        holdout_loss: f64,
+        epoch: usize,
+        out_path: Option<&str>,
+    ) {
+        if holdout_loss < self.best_holdout {
+            self.best_holdout = holdout_loss;
+            self.best_state = Some(network.clone());
+            self.best_epoch = epoch;
+            if let Some(path) = out_path {
+                network.save(path).unwrap();
+                println!("checkpoint: epoch {epoch} holdout {holdout_loss:.4} -> {path}");
+            }
+        }
+    }
+
+    /// 最良だったエポック番号を返す。
+    fn best_epoch(&self) -> usize {
+        self.best_epoch
+    }
+
+    /// 最良のホールドアウト損失を返す。
+    fn best_holdout(&self) -> f64 {
+        self.best_holdout
+    }
+
+    /// 最良の重みを取り出す。
+    fn into_best(self) -> Option<Network> {
+        self.best_state
+    }
+}
+
 /// 差分学習を含む学習ループ（--delta-weight 指定時）。
 ///
 /// 水準の学習と差分学習をサンプルごとに交互に行う。検証誤差
@@ -211,9 +273,7 @@ fn run_delta_training(
         level_of(&network, &train),
         level_of(&network, &holdout)
     );
-    let mut best_holdout = f64::INFINITY;
-    let mut best_state: Option<Network> = None;
-    let mut best_epoch = 0;
+    let mut tracker = BestTracker::new();
     for epoch in 0..epochs {
         let lr = lr0 * 0.85f64.powi(epoch as i32);
         shuffle(&mut train, &mut rng);
@@ -240,13 +300,11 @@ fn run_delta_training(
             level_of(&network, &train),
             holdout_loss
         );
-        if holdout_loss < best_holdout {
-            best_holdout = holdout_loss;
-            best_state = Some(network.clone());
-            best_epoch = epoch + 1;
-        }
+        tracker.observe(&network, holdout_loss, epoch + 1, Some(out_path));
     }
-    if let Some(best) = best_state {
+    let best_holdout = tracker.best_holdout();
+    let best_epoch = tracker.best_epoch();
+    if let Some(best) = tracker.into_best() {
         network = best;
     }
     println!("best holdout {best_holdout:.4} at epoch {best_epoch}");
@@ -317,9 +375,7 @@ fn main() {
         network.mean_loss(&train),
         network.mean_loss(&holdout)
     );
-    let mut best_holdout = f64::INFINITY;
-    let mut best_state: Option<Network> = None;
-    let mut best_epoch = 0;
+    let mut tracker = BestTracker::new();
     for epoch in 0..epochs {
         let lr = lr0 * 0.85f64.powi(epoch as i32);
         shuffle(&mut train, &mut rng);
@@ -333,16 +389,86 @@ fn main() {
             network.mean_loss(&train),
             holdout_loss
         );
-        if holdout_loss < best_holdout {
-            best_holdout = holdout_loss;
-            best_state = Some(network.clone());
-            best_epoch = epoch + 1;
-        }
+        tracker.observe(&network, holdout_loss, epoch + 1, Some(&out_path));
     }
-    if let Some(best) = best_state {
+    let best_holdout = tracker.best_holdout();
+    let best_epoch = tracker.best_epoch();
+    if let Some(best) = tracker.into_best() {
         network = best;
     }
     println!("best holdout {best_holdout:.4} at epoch {best_epoch}");
     network.save(&out_path).unwrap();
     println!("saved weights -> {out_path}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// テスト用の一時ファイルパス（テストごとに一意）。
+    ///
+    /// why: チェックポイント保存はファイルへの書き出しそのものが
+    /// 振る舞いなので、実ファイルで検証する。
+    fn temp_path(tag: &str) -> String {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!(
+            "shogi_train_test_{}_{}.json",
+            tag,
+            std::process::id()
+        ));
+        path.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn チェックポイントは改善したエポックの重みを即時に保存する() {
+        // why: 学習が中断されても最良の重みが残ることがこの機能の
+        // 目的であり、学習終了を待たずに保存されることを固定する。
+        let path = temp_path("improve");
+        let _ = std::fs::remove_file(&path);
+        let mut tracker = BestTracker::new();
+        let net = Network::new_with_l1(42, 8);
+        tracker.observe(&net, 1.5, 1, Some(&path));
+        assert!(std::path::Path::new(&path).exists());
+        let loaded = Network::load(&path).unwrap();
+        let feats: Vec<u32> = vec![0, 10, 20];
+        // 重みファイルの JSON 形式は保存時に丸めるため、読み戻した
+        // 値は厳密には一致しない。許容誤差内で一致すれば、その
+        // エポックの重みが保存されたとみなす。
+        assert!((loaded.forward(&feats) - net.forward(&feats)).abs() < 1e-6);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn チェックポイントは悪化したエポックでは上書きしない() {
+        // why: 途中保存が最良でない重みで置き換わると、中断時に
+        // 悪い重みだけが残る事故になるため、改善時のみ書くことを
+        // 固定する。
+        let path = temp_path("worse");
+        let _ = std::fs::remove_file(&path);
+        let mut tracker = BestTracker::new();
+        let good = Network::new_with_l1(42, 8);
+        tracker.observe(&good, 1.5, 1, Some(&path));
+        let before = std::fs::read_to_string(&path).unwrap();
+        let other = Network::new_with_l1(99, 8);
+        tracker.observe(&other, 1.8, 2, Some(&path));
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(tracker.best_epoch(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn 保存先なしでも最良の状態を保持する() {
+        // why: チェックポイントは保存先の有無と独立に、最良状態の
+        // 追跡（終了時の復元用）が壊れないことを固定する。
+        let mut tracker = BestTracker::new();
+        let first = Network::new_with_l1(42, 8);
+        let second = Network::new_with_l1(99, 8);
+        tracker.observe(&first, 1.5, 1, None);
+        tracker.observe(&second, 1.8, 2, None);
+        assert_eq!(tracker.best_epoch(), 1);
+        let best = tracker.into_best().unwrap();
+        let feats: Vec<u32> = vec![1, 2, 3];
+        assert_eq!(best.forward(&feats), first.forward(&feats));
+    }
 }
