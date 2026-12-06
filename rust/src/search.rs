@@ -12,7 +12,7 @@ use crate::board::{
     move_is_promotion, move_to_sq, promote_to, Board, KING, SENTE,
 };
 use crate::evaluate::{evaluate, piece_value};
-use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network, L1};
+use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network};
 
 /// 詰みのスコア。これより絶対値が大きい評価値は詰み筋を表す。
 pub const MATE_SCORE: i32 = 1_000_000;
@@ -249,7 +249,11 @@ pub struct Searcher {
     node_limit: Option<u64>,
     evaluator: Evaluator,
     /// NNUE用アキュムレータのスタック。探索の深さに対応する。
-    acc_stack: Vec<[f32; L1 * 2]>,
+    acc_stack: Vec<Vec<f32>>,
+    /// 使い終わったアキュムレータバッファの再利用プール。
+    /// 着手ごとに新規確保すると割り当てが律速になるため、
+    /// pop したバッファはここへ戻して使い回す。
+    acc_pool: Vec<Vec<f32>>,
     /// 探索の構成（Difficulty の段階で切り替わる）。
     pub config: SearchConfig,
 }
@@ -266,6 +270,7 @@ impl Default for Searcher {
             node_limit: None,
             evaluator: Evaluator::Handcrafted,
             acc_stack: Vec::new(),
+            acc_pool: Vec::new(),
             config: difficulty_config(difficulty_count()),
         }
     }
@@ -275,6 +280,29 @@ impl Searcher {
     /// 評価関数の種別を差し替える。
     pub fn set_evaluator(&mut self, evaluator: Evaluator) {
         self.evaluator = evaluator;
+    }
+
+    /// プールからバッファを取り出し、スタック最上段の複製で満たして返す。
+    fn acc_clone_top(&mut self) -> Vec<f32> {
+        let mut buf = self.acc_pool.pop().unwrap_or_default();
+        buf.clear();
+        buf.extend_from_slice(self.acc_stack.last().unwrap());
+        buf
+    }
+
+    /// アキュムレータの内容をプールのバッファへ複製してスタックへ積む。
+    fn acc_push_copy(&mut self, acc: &[f32]) {
+        let mut buf = self.acc_pool.pop().unwrap_or_default();
+        buf.clear();
+        buf.extend_from_slice(acc);
+        self.acc_stack.push(buf);
+    }
+
+    /// スタック最上段を取り除き、バッファをプールへ戻す。
+    fn acc_pop(&mut self) {
+        if let Some(buf) = self.acc_stack.pop() {
+            self.acc_pool.push(buf);
+        }
     }
 
     /// NNUE の重みファイルを読み込み、評価器として設定する。
@@ -320,11 +348,14 @@ impl Searcher {
     /// 更新する。玉が動いた視点は相対位置が全て変わるため、その
     /// 半分だけ着手後の盤面から計算し直す。手作り評価では盤面のみ。
     fn do_move(&mut self, board: &mut Board, m: u16) {
-        let Evaluator::Nnue(net) = &self.evaluator else {
+        if !matches!(self.evaluator, Evaluator::Nnue(_)) {
             board.make_move(m);
             return;
+        }
+        let mut acc = self.acc_clone_top();
+        let Evaluator::Nnue(net) = &self.evaluator else {
+            unreachable!()
         };
-        let mut acc = *self.acc_stack.last().unwrap();
         let color = board.turn;
         let from = move_from_sq(m);
         let to = move_to_sq(m);
@@ -393,8 +424,9 @@ impl Searcher {
         board.make_move(m);
         if king_move {
             let half = net.refresh_half(board, color);
-            let offset = if color == SENTE { 0 } else { L1 };
-            acc[offset..offset + L1].copy_from_slice(&half);
+            let l1 = net.l1();
+            let offset = if color == SENTE { 0 } else { l1 };
+            acc[offset..offset + l1].copy_from_slice(&half);
         }
         self.acc_stack.push(acc);
     }
@@ -403,7 +435,7 @@ impl Searcher {
     fn do_null(&mut self, board: &mut Board) {
         board.make_null_move();
         if let Evaluator::Nnue(_) = self.evaluator {
-            let top = *self.acc_stack.last().unwrap();
+            let top = self.acc_clone_top();
             self.acc_stack.push(top);
         }
     }
@@ -412,7 +444,7 @@ impl Searcher {
     fn undo_move(&mut self, board: &mut Board) {
         board.unmake_move();
         if let Evaluator::Nnue(_) = self.evaluator {
-            self.acc_stack.pop();
+            self.acc_pop();
         }
     }
 
@@ -461,8 +493,8 @@ impl Searcher {
             Evaluator::Nnue(net) => Some(net.accumulate(board)),
             Evaluator::Handcrafted => None,
         };
-        if let Some(acc) = root_acc {
-            self.acc_stack.push(acc);
+        if let Some(acc) = &root_acc {
+            self.acc_push_copy(acc);
         }
         let mut best_move = Some(legal[0]);
         let mut best_score = -INF;
@@ -487,7 +519,7 @@ impl Searcher {
             }
         }
         if root_acc.is_some() {
-            self.acc_stack.pop();
+            self.acc_pop();
         }
         (best_move, best_score)
     }
@@ -1425,7 +1457,7 @@ mod tests {
         let check = |searcher: &Searcher, board: &Board| {
             let full = net.accumulate(board);
             let top = searcher.acc_stack.last().unwrap();
-            for j in 0..L1 * 2 {
+            for j in 0..full.len() {
                 assert!(
                     (full[j] - top[j]).abs() < 1e-3,
                     "acc mismatch at {j}: full={} incremental={}",

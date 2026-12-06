@@ -179,6 +179,7 @@ fn run_delta_training(
     raw_score: bool,
     delta_weight: f64,
     init_path: &str,
+    l1: usize,
 ) {
     let mut rng = Rng::new(seed);
     let mut positions = Vec::new();
@@ -202,7 +203,7 @@ fn run_delta_training(
         net.mean_loss(&feats)
     };
     let mut network = match init_path {
-        "" => Network::new(seed),
+        "" => Network::new_with_l1(seed, l1),
         path => Network::load(path).expect("初期重みを読み込めません"),
     };
     println!(
@@ -274,6 +275,8 @@ fn main() {
     let out_path = arg(&args, "--out", "nnue_weights.json");
     let raw_score = args.iter().any(|a| a == "--raw-score");
     let delta_weight: f64 = arg(&args, "--delta-weight", "0").parse().unwrap();
+    // 第1層の幅（--init を使う場合は重みファイルの幅が優先される）。
+    let l1: usize = arg(&args, "--l1", "64").parse().unwrap();
     if delta_weight > 0.0 {
         let init_path = arg(&args, "--init", "");
         run_delta_training(
@@ -285,6 +288,7 @@ fn main() {
             raw_score,
             delta_weight,
             &init_path,
+            l1,
         );
         return;
     }
@@ -305,7 +309,7 @@ fn main() {
     println!("samples: train={} holdout={}", train.len(), holdout.len());
 
     let mut network = match arg(&args, "--init", "").as_str() {
-        "" => Network::new(seed),
+        "" => Network::new_with_l1(seed, l1),
         init_path => Network::load(init_path).expect("初期重みを読み込めません"),
     };
     println!(

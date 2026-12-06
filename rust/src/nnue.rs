@@ -15,7 +15,10 @@
 
 use crate::board::{hand_index, Board, HAND_TYPES, KING, SENTE};
 
-/// 第1層（アキュムレータ）の視点ごとの次元数。
+/// 第1層（アキュムレータ）の視点ごとの次元数の既定値。
+///
+/// 実際の幅は重みごとに決まる（Network::l1）。新規学習の既定と、
+/// 幅を指定しない構築ではこの値を使う。Lv6・Lv7 の重みは 64。
 pub const L1: usize = 64;
 /// 後段の隠れ層の次元数。
 pub const HIDDEN: usize = 32;
@@ -161,7 +164,7 @@ impl Rng {
 
 /// 推論の中間値。学習時の誤差逆伝播に使う。
 struct Cache {
-    acc: [f64; L1 * 2],
+    acc: Vec<f64>,
     h1_pre: [f64; HIDDEN],
     h1: [f64; HIDDEN],
     h2_pre: [f64; HIDDEN],
@@ -171,12 +174,14 @@ struct Cache {
 /// NNUE型ネットワークの重みと推論・学習を持つ構造体。
 #[derive(Clone)]
 pub struct Network {
-    /// 第1層の重み。特徴量ごとに L1 個の行を持つ。
-    pub w1: Vec<[f64; L1]>,
-    /// 第1層のバイアス（2視点分を連結）。
-    pub b1: [f64; L1 * 2],
-    /// 第2層の重み（128→32）。
-    pub w2: Vec<[f64; L1 * 2]>,
+    /// 第1層（アキュムレータ）の視点ごとの次元数。
+    pub l1: usize,
+    /// 第1層の重み。特徴量ごとに l1 個の行を持つ。
+    pub w1: Vec<Vec<f64>>,
+    /// 第1層のバイアス（2視点分を連結、長さ 2*l1）。
+    pub b1: Vec<f64>,
+    /// 第2層の重み（2*l1→32）。
+    pub w2: Vec<Vec<f64>>,
     /// 第2層のバイアス。
     pub b2: [f64; HIDDEN],
     /// 第3層の重み（32→32）。
@@ -197,10 +202,19 @@ impl Network {
     /// 乱数列そのものは一致しない（学習結果は乱数に依存しない範囲で
     /// 同等になる想定）。
     pub fn new(seed: u64) -> Network {
+        Self::new_with_l1(seed, L1)
+    }
+
+    /// 第1層の幅を指定して、固定シードで重みを初期化した
+    /// ネットワークを返す。
+    ///
+    /// 乱数の消費順序は幅によらず行優先で、幅が既定値の場合は
+    /// 従来の new と完全に同じ重みになる。
+    pub fn new_with_l1(seed: u64, l1: usize) -> Network {
         let mut rng = Rng::new(seed);
         let w1 = (0..INPUT_DIM)
             .map(|_| {
-                let mut row = [0.0; L1];
+                let mut row = vec![0.0; l1];
                 for v in row.iter_mut() {
                     *v = rng.uniform(0.19);
                 }
@@ -209,7 +223,7 @@ impl Network {
             .collect();
         let w2 = (0..HIDDEN)
             .map(|_| {
-                let mut row = [0.0; L1 * 2];
+                let mut row = vec![0.0; l1 * 2];
                 for v in row.iter_mut() {
                     *v = rng.uniform(0.22);
                 }
@@ -230,8 +244,9 @@ impl Network {
             *v = rng.uniform(0.31);
         }
         Network {
+            l1,
             w1,
-            b1: [0.0; L1 * 2],
+            b1: vec![0.0; l1 * 2],
             w2,
             b2: [0.0; HIDDEN],
             w3,
@@ -241,6 +256,11 @@ impl Network {
         }
     }
 
+    /// 第1層（アキュムレータ）の視点ごとの次元数を返す。
+    pub fn l1(&self) -> usize {
+        self.l1
+    }
+
     /// 特徴量列から先手視点の評価値（実数）を返す。
     pub fn forward(&self, features: &[u32]) -> f64 {
         self.forward_cache(features).0
@@ -248,11 +268,12 @@ impl Network {
 
     /// 推論し、学習に必要な中間値も返す。
     fn forward_cache(&self, features: &[u32]) -> (f64, Cache) {
-        let mut acc = self.b1;
+        let l1 = self.l1;
+        let mut acc = self.b1.clone();
         for &f in features {
             let row = &self.w1[f as usize];
-            let half = if (f as usize) < INPUT_HALF { 0 } else { L1 };
-            for j in 0..L1 {
+            let half = if (f as usize) < INPUT_HALF { 0 } else { l1 };
+            for j in 0..l1 {
                 acc[half + j] += row[j];
             }
         }
@@ -260,7 +281,7 @@ impl Network {
         let mut h1 = [0.0; HIDDEN];
         for i in 0..HIDDEN {
             let mut sum = self.b2[i];
-            for k in 0..L1 * 2 {
+            for k in 0..l1 * 2 {
                 sum += self.w2[i][k] * acc[k];
             }
             h1_pre[i] = sum;
@@ -346,8 +367,9 @@ impl Network {
                 d1[i] = (0..HIDDEN).map(|j| d2[j] * self.w3[j][i]).sum();
             }
         }
-        let mut dx = [0.0; L1 * 2];
-        for k in 0..L1 * 2 {
+        let l1 = self.l1;
+        let mut dx = vec![0.0; l1 * 2];
+        for k in 0..l1 * 2 {
             dx[k] = (0..HIDDEN).map(|i| d1[i] * self.w2[i][k]).sum();
         }
         for j in 0..HIDDEN {
@@ -361,18 +383,18 @@ impl Network {
             self.b3[j] -= lr * d2[j];
         }
         for i in 0..HIDDEN {
-            for k in 0..L1 * 2 {
+            for k in 0..l1 * 2 {
                 self.w2[i][k] -= lr * d1[i] * cache.acc[k];
             }
             self.b2[i] -= lr * d1[i];
         }
-        for k in 0..L1 * 2 {
+        for k in 0..l1 * 2 {
             self.b1[k] -= lr * dx[k];
         }
         for &f in features {
-            let half = if (f as usize) < INPUT_HALF { 0 } else { L1 };
+            let half = if (f as usize) < INPUT_HALF { 0 } else { l1 };
             let row = &mut self.w1[f as usize];
-            for j in 0..L1 {
+            for j in 0..l1 {
                 row[j] -= lr * dx[half + j];
             }
         }
@@ -458,36 +480,28 @@ impl Network {
         let matrix = |key: &str| -> Result<Vec<Vec<f64>>, String> { get(key)?.as_matrix() };
         let vector = |key: &str| -> Result<Vec<f64>, String> { get(key)?.as_vector() };
         let w1_raw = matrix("w1")?;
-        if w1_raw.len() != INPUT_DIM || w1_raw.iter().any(|r| r.len() != L1) {
+        if w1_raw.len() != INPUT_DIM || w1_raw.is_empty() {
             return Err("w1の形状が想定と違います".to_string());
         }
-        let w1: Vec<[f64; L1]> = w1_raw
-            .into_iter()
-            .map(|r| {
-                let mut row = [0.0; L1];
-                row.copy_from_slice(&r);
-                row
-            })
-            .collect();
+        // 第1層の幅は重みファイルから決まる（行の長さ）。既存の
+        // 重みはすべて 64 で、幅を広げた重みも同じ形式で読める。
+        let l1 = w1_raw[0].len();
+        if l1 == 0 || w1_raw.iter().any(|r| r.len() != l1) {
+            return Err("w1の形状が想定と違います".to_string());
+        }
+        let w1: Vec<Vec<f64>> = w1_raw;
         let b1_vec = vector("b1")?;
         let w2_raw = matrix("w2")?;
         let w3_raw = matrix("w3")?;
-        if b1_vec.len() != L1 * 2
+        if b1_vec.len() != l1 * 2
             || w2_raw.len() != HIDDEN
-            || w2_raw.iter().any(|r| r.len() != L1 * 2)
+            || w2_raw.iter().any(|r| r.len() != l1 * 2)
             || w3_raw.len() != HIDDEN
             || w3_raw.iter().any(|r| r.len() != HIDDEN)
         {
             return Err("重みの形状が想定と違います".to_string());
         }
-        let w2: Vec<[f64; L1 * 2]> = w2_raw
-            .into_iter()
-            .map(|r| {
-                let mut row = [0.0; L1 * 2];
-                row.copy_from_slice(&r);
-                row
-            })
-            .collect();
+        let w2: Vec<Vec<f64>> = w2_raw;
         let w3: Vec<[f64; HIDDEN]> = w3_raw
             .into_iter()
             .map(|r| {
@@ -502,8 +516,7 @@ impl Network {
         if b2_vec.len() != HIDDEN || b3_vec.len() != HIDDEN || w4_vec.len() != HIDDEN {
             return Err("重みの形状が想定と違います".to_string());
         }
-        let mut b1 = [0.0; L1 * 2];
-        b1.copy_from_slice(&b1_vec);
+        let b1 = b1_vec;
         let mut b2 = [0.0; HIDDEN];
         b2.copy_from_slice(&b2_vec);
         let mut b3 = [0.0; HIDDEN];
@@ -512,6 +525,7 @@ impl Network {
         w4.copy_from_slice(&w4_vec);
         let b4 = get("b4")?.as_number()?;
         Ok(Network {
+            l1,
             w1,
             b1,
             w2,
@@ -530,9 +544,15 @@ impl Network {
 /// 第1層はアキュムレータとして差分更新できるため、着手・取り消しに
 /// 伴う再計算を「動いた駒の特徴だけ」に抑えられる。
 pub struct InferenceNet {
-    w1: Vec<[f32; L1]>,
-    b1: [f32; L1 * 2],
-    w2: Vec<[f32; L1 * 2]>,
+    /// 第1層（アキュムレータ）の視点ごとの次元数。
+    l1: usize,
+    /// 第1層の重み（特徴量×l1 を1本に平坦化したもの）。
+    /// 行ごとの Vec にすると内積のたびに間接参照が増えて
+    /// 探索が大きく遅くなるため、推論側は連続メモリに保つ。
+    w1: Vec<f32>,
+    b1: Vec<f32>,
+    /// 第2層の重み（HIDDEN×2*l1 を1本に平坦化したもの）。
+    w2: Vec<f32>,
     b2: [f32; HIDDEN],
     w3: Vec<[f32; HIDDEN]>,
     b3: [f32; HIDDEN],
@@ -546,7 +566,15 @@ pub struct InferenceNet {
 impl InferenceNet {
     /// 学習用ネットワーク（f64）から推論用（f32）へ変換する。
     pub fn from_network(net: &Network) -> InferenceNet {
-        fn cast_vec<const N: usize>(rows: &[[f64; N]]) -> Vec<[f32; N]> {
+        fn cast_flat(rows: &[Vec<f64>]) -> Vec<f32> {
+            rows.iter()
+                .flat_map(|row| row.iter().map(|v| *v as f32))
+                .collect()
+        }
+        fn cast_vec(values: &[f64]) -> Vec<f32> {
+            values.iter().map(|v| *v as f32).collect()
+        }
+        fn cast_arr_rows<const N: usize>(rows: &[[f64; N]]) -> Vec<[f32; N]> {
             rows.iter()
                 .map(|row| {
                     let mut out = [0.0f32; N];
@@ -565,16 +593,22 @@ impl InferenceNet {
             out
         }
         InferenceNet {
-            w1: cast_vec(&net.w1),
-            b1: cast_arr(&net.b1),
-            w2: cast_vec(&net.w2),
+            l1: net.l1,
+            w1: cast_flat(&net.w1),
+            b1: cast_vec(&net.b1),
+            w2: cast_flat(&net.w2),
             b2: cast_arr(&net.b2),
-            w3: cast_vec(&net.w3),
+            w3: cast_arr_rows(&net.w3),
             b3: cast_arr(&net.b3),
             w4: cast_arr(&net.w4),
             b4: net.b4 as f32,
             tail: None,
         }
+    }
+
+    /// 第1層（アキュムレータ）の視点ごとの次元数を返す。
+    pub fn l1(&self) -> usize {
+        self.l1
     }
 
     /// 量子化した尾部を有効化する。
@@ -589,8 +623,8 @@ impl InferenceNet {
     }
 
     /// 局面のアキュムレータをゼロから計算する。
-    pub fn accumulate(&self, board: &Board) -> [f32; L1 * 2] {
-        let mut acc = self.b1;
+    pub fn accumulate(&self, board: &Board) -> Vec<f32> {
+        let mut acc = self.b1.clone();
         for f in extract_features(board) {
             self.acc_add(&mut acc, f as usize, 1.0);
         }
@@ -598,10 +632,11 @@ impl InferenceNet {
     }
 
     /// 指定視点の半分だけを局面から計算し直す（玉が動いたとき用）。
-    pub fn refresh_half(&self, board: &Board, perspective: i8) -> [f32; L1] {
-        let mut half = [0.0f32; L1];
-        for j in 0..L1 {
-            half[j] = self.b1[if perspective == SENTE { j } else { L1 + j }];
+    pub fn refresh_half(&self, board: &Board, perspective: i8) -> Vec<f32> {
+        let l1 = self.l1;
+        let mut half = vec![0.0f32; l1];
+        for j in 0..l1 {
+            half[j] = self.b1[if perspective == SENTE { j } else { l1 + j }];
         }
         let king_sq = board.king_square(perspective);
         for (sq, &piece) in board.squares.iter().enumerate() {
@@ -609,8 +644,8 @@ impl InferenceNet {
                 continue;
             }
             let f = piece_feature(perspective, king_sq, sq, piece);
-            let row = &self.w1[f];
-            for j in 0..L1 {
+            let row = &self.w1[f * l1..(f + 1) * l1];
+            for j in 0..l1 {
                 half[j] += row[j];
             }
         }
@@ -622,8 +657,8 @@ impl InferenceNet {
                     continue;
                 }
                 let f = hand_feature(perspective, is_enemy, i, count);
-                let row = &self.w1[f];
-                for j in 0..L1 {
+                let row = &self.w1[f * l1..(f + 1) * l1];
+                for j in 0..l1 {
                     half[j] += row[j];
                 }
             }
@@ -632,26 +667,29 @@ impl InferenceNet {
     }
 
     /// アキュムレータへ特徴量の重み行を加える（sign=-1.0で引く）。
-    pub fn acc_add(&self, acc: &mut [f32; L1 * 2], feature: usize, sign: f32) {
-        let row = &self.w1[feature];
-        let half = if feature < INPUT_HALF { 0 } else { L1 };
-        for j in 0..L1 {
-            acc[half + j] += sign * row[j];
+    pub fn acc_add(&self, acc: &mut [f32], feature: usize, sign: f32) {
+        let l1 = self.l1;
+        let row = &self.w1[feature * l1..(feature + 1) * l1];
+        let half = if feature < INPUT_HALF { 0 } else { l1 };
+        for (dst, v) in acc[half..half + l1].iter_mut().zip(row.iter()) {
+            *dst += sign * v;
         }
     }
 
     /// アキュムレータから後段を計算し、先手視点の評価値を返す。
     ///
     /// 量子化した尾部が有効化されていれば整数演算で計算する。
-    pub fn forward_acc(&self, acc: &[f32; L1 * 2]) -> f32 {
+    pub fn forward_acc(&self, acc: &[f32]) -> f32 {
         if let Some(tail) = &self.tail {
             return tail.forward(acc);
         }
+        let width = self.l1 * 2;
         let mut h1 = [0.0f32; HIDDEN];
         for i in 0..HIDDEN {
             let mut sum = self.b2[i];
-            for k in 0..L1 * 2 {
-                sum += self.w2[i][k] * acc[k];
+            let row = &self.w2[i * width..(i + 1) * width];
+            for k in 0..width {
+                sum += row[k] * acc[k];
             }
             h1[i] = sum.max(0.0);
         }
@@ -676,8 +714,8 @@ impl InferenceNet {
 /// を使う。範囲を超える値は飽和クランプで i16 に収める
 /// （ReLU の発散への対処。EXP-0020 の設計）。
 struct QuantTail {
-    /// 第2層の重み（i8、128→32）。
-    w2: Vec<[i8; L1 * 2]>,
+    /// 第2層の重み（i8、HIDDEN×2*l1 を1本に平坦化したもの）。
+    w2: Vec<i8>,
     /// 第2層のバイアス（アキュムレータと重みのスケール込み、i32）。
     b2: [i32; HIDDEN],
     /// 第3層の重み（i8、32→32）。
@@ -701,9 +739,8 @@ struct QuantTail {
 impl QuantTail {
     /// 推論用ネットワーク（f32）の尾部を量子化して作る。
     fn from_net(net: &InferenceNet) -> QuantTail {
-        fn weight_scale<const N: usize>(rows: &[[f32; N]]) -> f32 {
+        fn scale_of<'a>(rows: impl Iterator<Item = &'a [f32]>) -> f32 {
             let max_abs = rows
-                .iter()
                 .flat_map(|r| r.iter())
                 .map(|v| v.abs())
                 .fold(0.0f32, |a, b| a.max(b));
@@ -713,7 +750,7 @@ impl QuantTail {
                 1.0
             }
         }
-        fn quantize<const N: usize>(rows: &[[f32; N]], scale: f32) -> Vec<[i8; N]> {
+        fn quantize_arr_rows<const N: usize>(rows: &[[f32; N]], scale: f32) -> Vec<[i8; N]> {
             rows.iter()
                 .map(|row| {
                     let mut out = [0i8; N];
@@ -731,16 +768,26 @@ impl QuantTail {
             }
             out
         }
-        let s_w2 = weight_scale(&net.w2);
-        let s_w3 = weight_scale(&net.w3);
-        let s_w4 = weight_scale(std::slice::from_ref(&net.w4));
-        let w4_rows = quantize(std::slice::from_ref(&net.w4), s_w4);
+        let s_w2 = scale_of(std::iter::once(net.w2.as_slice()));
+        let s_w3 = scale_of(net.w3.iter().map(|r| r.as_slice()));
+        let s_w4 = scale_of(std::iter::once(net.w4.as_slice()));
+        let w4_q: Vec<i8> = net
+            .w4
+            .iter()
+            .map(|v| (v * s_w4).round().clamp(-127.0, 127.0) as i8)
+            .collect();
+        let mut w4 = [0i8; HIDDEN];
+        w4.copy_from_slice(&w4_q);
         QuantTail {
-            w2: quantize(&net.w2, s_w2),
+            w2: net
+                .w2
+                .iter()
+                .map(|v| (v * s_w2).round().clamp(-127.0, 127.0) as i8)
+                .collect(),
             b2: quantize_bias(&net.b2, Q_ACC_SCALE * s_w2),
-            w3: quantize(&net.w3, s_w3),
+            w3: quantize_arr_rows(&net.w3, s_w3),
             b3: quantize_bias(&net.b3, Q_H1_SCALE * s_w3),
-            w4: w4_rows[0],
+            w4,
             b4: net.b4,
             mult_h1: (Q_H1_SCALE / (Q_ACC_SCALE * s_w2) * (1u64 << Q_SHIFT) as f32).round() as i64,
             mult_h2: (Q_H2_SCALE / (Q_H1_SCALE * s_w3) * (1u64 << Q_SHIFT) as f32).round() as i64,
@@ -758,18 +805,35 @@ impl QuantTail {
     /// 丸めに f32 の round() を使わないのは、SSE2 基線では
     /// ソフトウェア処理に落ちて遅いためで、符号付き 0.5 加算と
     /// 切り捨て変換（cvtt 相当）で代替する。
-    fn forward(&self, acc: &[f32; L1 * 2]) -> f32 {
-        let mut aq = [0i16; L1 * 2];
-        for k in 0..L1 * 2 {
-            let v = acc[k] * Q_ACC_SCALE;
-            let rounded = v + if v >= 0.0 { 0.5 } else { -0.5 };
-            aq[k] = rounded.clamp(-32768.0, 32767.0) as i16;
-        }
+    fn forward(&self, acc: &[f32]) -> f32 {
+        let width = acc.len();
+        // 量子化したアキュムレータはノードごとの一時値なので、
+        // ヒープ確保を避けてスタック上の固定バッファを使う
+        // （幅が収まらない場合だけ確保する）。
+        let mut aq_buf = [0i16; 512];
+        let mut aq_vec: Vec<i16> = Vec::new();
+        let aq: &[i16] = if width <= aq_buf.len() {
+            for k in 0..width {
+                let v = acc[k] * Q_ACC_SCALE;
+                let rounded = v + if v >= 0.0 { 0.5 } else { -0.5 };
+                aq_buf[k] = rounded.clamp(-32768.0, 32767.0) as i16;
+            }
+            &aq_buf[..width]
+        } else {
+            aq_vec.resize(width, 0);
+            for k in 0..width {
+                let v = acc[k] * Q_ACC_SCALE;
+                let rounded = v + if v >= 0.0 { 0.5 } else { -0.5 };
+                aq_vec[k] = rounded.clamp(-32768.0, 32767.0) as i16;
+            }
+            &aq_vec[..]
+        };
         let mut h1 = [0i16; HIDDEN];
         for i in 0..HIDDEN {
             let mut sum = self.b2[i];
-            for k in 0..L1 * 2 {
-                sum += self.w2[i][k] as i32 * aq[k] as i32;
+            let row = &self.w2[i * width..(i + 1) * width];
+            for k in 0..width {
+                sum += row[k] as i32 * aq[k] as i32;
             }
             let q = ((sum as i64 * self.mult_h1 + Q_ROUND) >> Q_SHIFT) as i32;
             h1[i] = q.clamp(0, 32767) as i16;
@@ -992,10 +1056,10 @@ mod tests {
         // why: 全重みが0なら出力はバイアスb4そのものになるはずである。
         let mut net = Network::new(0);
         for row in net.w1.iter_mut() {
-            *row = [0.0; L1];
+            *row = vec![0.0; L1];
         }
         for row in net.w2.iter_mut() {
-            *row = [0.0; L1 * 2];
+            *row = vec![0.0; L1 * 2];
         }
         for row in net.w3.iter_mut() {
             *row = [0.0; HIDDEN];
@@ -1038,6 +1102,35 @@ mod tests {
         let features = extract_features(&board);
         let diff = (net.forward(&features) - loaded.forward(&features)).abs();
         assert!(diff < 0.01, "diff {diff}");
+    }
+
+    #[test]
+    fn wide_network_roundtrip_and_inference() {
+        // why: 第1層の幅は重みファイルから決まる。幅128の重みを
+        // 保存・読み戻しても幅と出力が保たれ、推論（量子化した
+        // 尾部を含む）が 2*128 長のアキュムレータで動くことを
+        // 保証する。幅64の既存レベルと混ざると強さが静かに
+        // 変わるため、幅の往復は機械的に固定する。
+        let net = Network::new_with_l1(5, 128);
+        assert_eq!(net.l1(), 128);
+        let path = std::env::temp_dir().join("shogi_nnue_test_weights128.json");
+        net.save(path.to_str().unwrap()).unwrap();
+        let loaded = Network::load(path.to_str().unwrap()).unwrap();
+        assert_eq!(loaded.l1(), 128);
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let features = extract_features(&board);
+        let diff = (net.forward(&features) - loaded.forward(&features)).abs();
+        assert!(diff < 0.01, "diff {diff}");
+        let mut infer = InferenceNet::from_network(&loaded);
+        assert_eq!(infer.l1(), 128);
+        let acc = infer.accumulate(&board);
+        assert_eq!(acc.len(), 256);
+        let plain = infer.forward_acc(&acc);
+        infer.enable_quantized_tail();
+        let quant = infer.forward_acc(&acc);
+        assert!(plain.is_finite() && quant.is_finite());
+        // 既定幅の構築は従来どおり 64 のままであることも固定する。
+        assert_eq!(Network::new(5).l1(), 64);
     }
 
     #[test]
@@ -1088,10 +1181,10 @@ mod tests {
         // ゼロをゼロに写すことの確認。
         let mut net = Network::new(0);
         for row in net.w1.iter_mut() {
-            *row = [0.0; L1];
+            *row = vec![0.0; L1];
         }
         for row in net.w2.iter_mut() {
-            *row = [0.0; L1 * 2];
+            *row = vec![0.0; L1 * 2];
         }
         for row in net.w3.iter_mut() {
             *row = [0.0; HIDDEN];
@@ -1136,7 +1229,7 @@ mod tests {
         let net = Network::new(42);
         let mut quant = InferenceNet::from_network(&net);
         quant.enable_quantized_tail();
-        let mut acc = [0.0f32; L1 * 2];
+        let mut acc = vec![0.0f32; L1 * 2];
         for (i, v) in acc.iter_mut().enumerate() {
             *v = if i % 2 == 0 { 1.0e6 } else { -1.0e6 };
         }
@@ -1153,7 +1246,7 @@ mod tests {
         fn chain_net(input: usize, w4_value: f64) -> Network {
             let mut net = Network::new(0);
             for row in net.w2.iter_mut() {
-                *row = [0.0; L1 * 2];
+                *row = vec![0.0; L1 * 2];
             }
             for row in net.w3.iter_mut() {
                 *row = [0.0; HIDDEN];
@@ -1170,7 +1263,7 @@ mod tests {
         // 先手視点側の要素。
         let mut quant = InferenceNet::from_network(&chain_net(0, 1.0));
         quant.enable_quantized_tail();
-        let mut acc = [0.0f32; L1 * 2];
+        let mut acc = vec![0.0f32; L1 * 2];
         acc[0] = 0.5;
         let out = quant.forward_acc(&acc);
         assert!((out - 0.5).abs() < 0.02, "out {out}");
@@ -1179,14 +1272,14 @@ mod tests {
         // 後手視点側（後半）の要素も同じ経路を通る。
         let mut quant = InferenceNet::from_network(&chain_net(L1, 1.0));
         quant.enable_quantized_tail();
-        let mut acc = [0.0f32; L1 * 2];
+        let mut acc = vec![0.0f32; L1 * 2];
         acc[L1] = 0.25;
         let out = quant.forward_acc(&acc);
         assert!((out - 0.25).abs() < 0.02, "out {out}");
         // 出力層の負の重みは符号を保つ。
         let mut quant = InferenceNet::from_network(&chain_net(0, -1.0));
         quant.enable_quantized_tail();
-        let mut acc = [0.0f32; L1 * 2];
+        let mut acc = vec![0.0f32; L1 * 2];
         acc[0] = 0.5;
         let out = quant.forward_acc(&acc);
         assert!((out + 0.5).abs() < 0.02, "out {out}");
@@ -1199,7 +1292,7 @@ mod tests {
         // 恒等な下流を通じて out = b4 + 2 になるはずである。
         let mut net = Network::new(0);
         for row in net.w2.iter_mut() {
-            *row = [0.0; L1 * 2];
+            *row = vec![0.0; L1 * 2];
         }
         for row in net.w3.iter_mut() {
             *row = [0.0; HIDDEN];
@@ -1213,7 +1306,7 @@ mod tests {
         net.b4 = 10.0;
         let mut quant = InferenceNet::from_network(&net);
         quant.enable_quantized_tail();
-        let acc = [0.0f32; L1 * 2];
+        let acc = vec![0.0f32; L1 * 2];
         let out = quant.forward_acc(&acc);
         assert!((out - 12.0).abs() < 0.05, "out {out}");
     }
@@ -1225,7 +1318,7 @@ mod tests {
         // 恒等な下流を通り、出力も1.5になるはずである。
         let mut net = Network::new(0);
         for row in net.w2.iter_mut() {
-            *row = [0.0; L1 * 2];
+            *row = vec![0.0; L1 * 2];
         }
         for row in net.w3.iter_mut() {
             *row = [0.0; HIDDEN];
@@ -1239,7 +1332,7 @@ mod tests {
         net.b4 = 0.0;
         let mut quant = InferenceNet::from_network(&net);
         quant.enable_quantized_tail();
-        let mut acc = [0.0f32; L1 * 2];
+        let mut acc = vec![0.0f32; L1 * 2];
         acc[0] = 0.5;
         let out = quant.forward_acc(&acc);
         assert!((out - 1.5).abs() < 0.03, "out {out}");
