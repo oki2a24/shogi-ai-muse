@@ -1537,6 +1537,34 @@ mod tests {
         assert_eq!(searcher.acc_stack.len(), 1);
     }
 
+    // why: 同種の駒を持ち駒に既に持っている状態でその駒を取る手は、
+    // 「古い枚数の持ち駒特徴を取り除いてから新しい枚数を足す」
+    // 分岐を通る。ランダム対局のテストではこの分岐が踏まれず、
+    // ミューテーション監査（EXP-0027）で持ち駒の参照先と除去の
+    // 符号の変異が検出漏れになったため、歩を持ったまま歩を取る
+    // 局面で差分更新と全計算の一致を固定する。
+    #[test]
+    fn accumulator_capture_with_same_piece_in_hand() {
+        use crate::nnue::Network;
+        let net = InferenceNet::from_network(&Network::new(1));
+        let mut searcher = Searcher::default();
+        searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(
+            &Network::new(1),
+        ))));
+        // 先手: 玉5九、歩5四、持ち駒に歩1枚。後手: 玉5一、歩5三。
+        let mut board = Board::from_sfen("4k4/9/4p4/4P4/9/9/9/9/4K4 b P 1");
+        searcher.acc_stack.push(net.accumulate_q(&board));
+        let m = board
+            .legal_moves()
+            .into_iter()
+            .find(|&m| move_to_usi(m) == "5d5c")
+            .expect("歩を取る手がある");
+        searcher.do_move(&mut board, m);
+        let full = net.accumulate_q(&board);
+        let top = searcher.acc_stack.last().unwrap();
+        assert_eq!(&full, top);
+    }
+
     // why: 並び替えは手の「順序」だけを変えるもので、手の集合を
     // 変えてはならない（手を落としたり重複させたりすると探索が
     // 静かに壊れる）。SEE順序付けと負SEE降格の有無で、並び替え
