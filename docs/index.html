@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>強い将棋AIづくり</title>
+<style>
+  :root{
+    --bg:#f7f5f1; --surface:#ffffff; --surface2:#f0ece3; --ink:#1c1a17; --muted:#6b6560; --line:#ddd6c8;
+    --accent:#b83226; --accent-ink:#ffffff; --wood:#c9a86a; --wood-dark:#8a6d3b; --board:#e8c88a; --board-line:#9a7b4a;
+    --ok:#1a7a4c; --ng:#9a2a1f; --infra:#5b4a2f; --chip:#efe9dd;
+    --shadow:0 1px 3px rgba(0,0,0,.08),0 8px 24px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#141210; --surface:#1e1b18; --surface2:#26221e; --ink:#ece6da; --muted:#a39a8d; --line:#3a352f;
+      --accent:#e05a4a; --wood:#a8894f; --board:#3d3322; --board-line:#6b5a3a; --chip:#2c2823; --shadow:0 1px 3px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.3); }
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  @media (prefers-reduced-motion: reduce){ html{scroll-behavior:auto} *{transition:none!important} }
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;line-height:1.65;font-size:15.5px}
+  a{color:var(--accent);text-underline-offset:3px}
+  button{font:inherit;cursor:pointer}
+  .wrap{max-width:1060px;margin:0 auto;padding:0 18px 56px}
+  /* status strip */
+  .strip{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:14px 0 0;font-size:13px;color:var(--muted)}
+  .strip b{color:var(--ink)} .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;vertical-align:1px;margin-right:6px}
+  /* hero */
+  .hero{margin-top:14px;background:var(--surface);border:1px solid var(--line);border-top:4px solid var(--accent);box-shadow:var(--shadow);display:grid;grid-template-columns:1.35fr .85fr;overflow:hidden}
+  @media(max-width:760px){.hero{grid-template-columns:1fr}}
+  .hero-main{padding:26px 26px 22px}
+  .hero-main h1{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:30px;line-height:1.25;margin:0 0 6px;letter-spacing:.02em}
+  .hero-main h1 .lv{color:var(--accent)}
+  .hero-sub{color:var(--muted);margin:0 0 16px;font-size:14.5px}
+  .hero-facts{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;margin:0}
+  @media(max-width:480px){.hero-facts{grid-template-columns:1fr}}
+  .hero-facts div{border-top:1px solid var(--line);padding-top:8px}
+  .hero-facts dt{font-size:12px;color:var(--muted);letter-spacing:.06em}
+  .hero-facts dd{margin:2px 0 0;font-weight:600;font-size:15px}
+  .hero-facts dd small{font-weight:400;color:var(--muted)}
+  .hero-side{background:var(--surface2);padding:22px;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:14px}
+  @media(max-width:760px){.hero-side{border-left:none;border-top:1px solid var(--line)}}
+  .hero-side h2{font-size:13px;letter-spacing:.08em;margin:0;color:var(--muted);font-weight:700}
+  /* mini board */
+  .board{width:100%;max-width:230px;margin:0 auto;aspect-ratio:1;background:var(--board);border:2px solid var(--board-line);display:grid;grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(9,1fr);padding:4px;gap:0}
+  .board i{border:.5px solid color-mix(in srgb,var(--board-line) 55%, transparent);display:flex;align-items:center;justify-content:center;font-style:normal;font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:11px;color:#2b2113;line-height:1}
+  @media (prefers-color-scheme: dark){.board i{color:#e8d9ae}}
+  .board i.opp{transform:rotate(180deg);opacity:.75}
+  .caption{font-size:12.5px;color:var(--muted);text-align:center;margin:0}
+  .eval-row{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+  .eval-row span{background:var(--surface);border:1px solid var(--line);padding:5px 9px;font-size:12.5px;font-variant-numeric:tabular-nums}
+  .eval-row b{color:var(--accent)}
+  /* sections */
+  section{margin-top:38px}
+  .sec-head{display:flex;align-items:baseline;gap:12px;border-bottom:2px solid var(--ink);padding-bottom:8px;margin-bottom:16px;flex-wrap:wrap}
+  .sec-head h2{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:22px;margin:0}
+  .sec-head p{margin:0;color:var(--muted);font-size:13.5px}
+  /* ladder */
+  .ladder{display:grid;grid-template-columns:repeat(8,1fr);gap:6px}
+  @media(max-width:760px){.ladder{grid-template-columns:repeat(4,1fr)}}
+  .lv-btn{min-height:64px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:10px 6px 8px;text-align:center;border-radius:2px;position:relative}
+  .lv-btn .n{font-family:"Hiragino Mincho ProN",serif;font-size:20px;font-weight:700;display:block;line-height:1.1}
+  .lv-btn .t{font-size:11px;color:var(--muted);display:block;margin-top:3px;line-height:1.3}
+  .lv-btn[aria-selected="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+  .lv-btn[aria-selected="true"] .n{color:var(--accent)}
+  .lv-btn .now{position:absolute;top:-9px;left:50%;transform:translateX(-50%);background:var(--accent);color:#fff;font-size:10px;padding:1px 7px;letter-spacing:.05em;white-space:nowrap}
+  .lv-detail{margin-top:12px;background:var(--surface);border:1px solid var(--line);padding:20px 22px;box-shadow:var(--shadow)}
+  .lv-detail h3{margin:0 0 4px;font-size:19px;font-family:"Hiragino Mincho ProN",serif}
+  .lv-detail .meta{color:var(--muted);font-size:13px;margin:0 0 12px}
+  .lv-detail dl{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 12px}
+  @media(max-width:640px){.lv-detail dl{grid-template-columns:1fr}}
+  .lv-detail dl div{background:var(--surface2);padding:10px 12px}
+  .lv-detail dt{font-size:12px;color:var(--muted)} .lv-detail dd{margin:2px 0 0;font-weight:600}
+  .lv-detail p{margin:0;font-size:14.5px}
+  /* experiments */
+  .filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+  .filters button{min-height:38px;padding:6px 14px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;font-size:13.5px}
+  .filters button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .exp-list{display:flex;flex-direction:column;gap:10px}
+  .exp{background:var(--surface);border:1px solid var(--line);padding:16px 18px;display:grid;grid-template-columns:110px 1fr auto;gap:6px 16px;align-items:start}
+  @media(max-width:640px){.exp{grid-template-columns:1fr auto}.exp .exp-body{grid-column:1/-1}}
+  .exp .id{font-variant-numeric:tabular-nums;font-weight:700;font-size:14px}
+  .exp .id small{display:block;font-weight:400;color:var(--muted);font-size:12px}
+  .exp h3{margin:0 0 4px;font-size:16px}
+  .exp p{margin:0;color:var(--muted);font-size:14px}
+  .exp p b{color:var(--ink)}
+  .badge{font-size:12px;font-weight:700;padding:4px 10px;white-space:nowrap;border:1px solid currentColor}
+  .badge.adopt{color:var(--ok)} .badge.reject{color:var(--ng)} .badge.infra{color:var(--infra)}
+  @media (prefers-color-scheme: dark){.badge.infra{color:#c9a86a}}
+  .exp[hidden]{display:none}
+  /* anchor */
+  .anchor-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:14px}
+  @media(max-width:760px){.anchor-grid{grid-template-columns:1fr}}
+  .panel{background:var(--surface);border:1px solid var(--line);padding:20px 22px;box-shadow:var(--shadow)}
+  .panel h3{margin:0 0 10px;font-size:16px}
+  .panel p,.panel li{font-size:14.5px} .panel ul{margin:8px 0 0;padding-left:20px} .panel li{margin:4px 0}
+  .big-num{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+  .big-num small{font-size:15px;font-weight:400;color:var(--muted)}
+  .bar{height:12px;background:var(--surface2);border:1px solid var(--line);margin:12px 0 6px;position:relative}
+  .bar i{position:absolute;inset:0;width:6.7%;background:var(--accent)}
+  .bar-labels{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+  .checkpoints{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
+  @media(max-width:640px){.checkpoints{grid-template-columns:repeat(2,1fr)}}
+  .checkpoints div{border:1px solid var(--line);background:var(--surface);padding:10px 12px;text-align:center}
+  .checkpoints b{display:block;font-size:14px} .checkpoints span{font-size:12px;color:var(--muted)}
+  .checkpoints .next{border-color:var(--accent)} .checkpoints .next span{color:var(--accent);font-weight:700}
+  table.tiers{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+  table.tiers th,table.tiers td{border-top:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
+  table.tiers th{font-size:12.5px;color:var(--muted);font-weight:600}
+  /* principles */
+  .principles{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:760px){.principles{grid-template-columns:1fr}}
+  .principles .panel h3{font-family:"Hiragino Mincho ProN",serif;font-size:17px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px}
+  .kv dt{color:var(--muted)} .kv dd{margin:0;font-weight:600}
+  footer{margin-top:44px;border-top:1px solid var(--line);padding-top:14px;color:var(--muted);font-size:12.5px;display:flex;flex-wrap:wrap;gap:6px 20px;justify-content:space-between}
+  code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;background:var(--chip);padding:1px 5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="strip">
+    <span><span class="dot"></span><b>Lishogi ボット稼働中</b> — rated・realTime のチャレンジ待ち</span>
+    <span>公開リポジトリ: <a href="https://github.com/oki2a24/shogi-ai-muse" target="_blank" rel="noopener">oki2a24/shogi-ai-muse</a></span>
+    <span>スナップショット: <b>2026年12月6日</b>時点（ラウンド20 / EXP-0026 まで）</span>
+  </div>
+
+  <!-- HERO: current strongest -->
+  <div class="hero">
+    <div class="hero-main">
+      <h1>現在の最強は <span class="lv">Lv8</span> —<br>幅128の量子化NNUE</h1>
+      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。</p>
+      <dl class="hero-facts">
+        <div><dt>評価器</dt><dd>量子化 NNUE <small>（L1幅 128）</small></dd></div>
+        <div><dt>採用</dt><dd>2026-12-06 <small>EXP-0025</small></dd></div>
+        <div><dt>重みファイル</dt><dd>nnue_weights_lv8.json <small>約 9.9 MB</small></dd></div>
+        <div><dt>探索</dt><dd>Lv5 の構成 <small>＋ NMP / LMR / SEE 順序付け</small></dd></div>
+        <div><dt>速度（中盤ベンチ）</dt><dd>約 410k ノード/秒 <small>量子化アキュムレータ採用後</small></dd></div>
+        <div><dt>判定</dt><dd>300ms × 20局で Lv7 に <small>13勝7敗</small></dd></div>
+      </dl>
+    </div>
+    <div class="hero-side">
+      <h2>開始局面の評価値（先手視点）</h2>
+      <div class="board" aria-label="将棋の開始局面を模式化した盤面" role="img">
+        <i class="opp">香</i><i class="opp">桂</i><i class="opp">銀</i><i class="opp">金</i><i class="opp">玉</i><i class="opp">金</i><i class="opp">銀</i><i class="opp">桂</i><i class="opp">香</i>
+        <i></i><i class="opp">飛</i><i></i><i></i><i></i><i></i><i></i><i class="opp">角</i><i></i>
+        <i class="opp">歩</i><i class="opp">歩</i><i class="opp">歩</i><i class="opp">歩</i><i class="opp">歩</i><i class="opp">歩</i><i class="opp">歩</i><i class="opp">歩</i><i class="opp">歩</i>
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <i>歩</i><i>歩</i><i>歩</i><i>歩</i><i>歩</i><i>歩</i><i>歩</i><i>歩</i><i>歩</i>
+        <i></i><i>角</i><i></i><i></i><i></i><i></i><i></i><i>飛</i><i></i>
+        <i>香</i><i>桂</i><i>銀</i><i>金</i><i>玉</i><i>金</i><i>銀</i><i>桂</i><i>香</i>
+      </div>
+      <div class="eval-row" aria-label="レベル別の開始局面評価値">
+        <span>Lv5 <b>0</b></span><span>Lv6 <b>+1</b></span><span>Lv7 <b>+3</b></span><span>Lv8 <b>−6</b></span>
+      </div>
+      <p class="caption">レベルごとに評価値が分かれることで、各レベルの重みが正しく効いていることを実機で確認しています（単位: cp）。</p>
+    </div>
+  </div>
+
+  <!-- LEVELS -->
+  <section aria-labelledby="h-levels">
+    <div class="sec-head"><h2 id="h-levels">レベルの変遷 Lv1 – Lv8</h2><p>新しい最強が生まれるたびに次のレベルとして追加し、過去のレベルは改番も削除もしない — それがこのプロジェクトの約束です。タップで詳細を表示します。</p></div>
+    <div class="ladder" role="tablist" aria-label="レベル一覧" id="ladder"></div>
+    <div class="lv-detail" id="lvDetail" role="tabpanel"></div>
+    <p style="color:var(--muted);font-size:13px;margin:10px 2px 0">レベルの定義はコード上の <code>DIFFICULTY_LEVELS</code>（<code>rust/src/search.rs</code>）が唯一の正本で、各行は「探索の構成 ＋ 評価器 ＋ 重みファイル名」の組です。Lv1〜Lv5 は重みファイルがあっても常に PST 評価で動き、Lv6〜Lv8 は量子化 NNUE の重みが読み込めない場合に Lv5 として振る舞います。</p>
+  </section>
+
+  <!-- EXPERIMENTS -->
+  <section aria-labelledby="h-exp">
+    <div class="sec-head"><h2 id="h-exp">実験の記録</h2><p>採用も棄却も、理由と実測値つきで残します。初期のラウンド1〜15はリポジトリの <code>docs/history/</code> に保管されています。</p></div>
+    <div class="filters" role="group" aria-label="実験の絞り込み">
+      <button type="button" data-filter="all" aria-pressed="true">すべて</button>
+      <button type="button" data-filter="adopt" aria-pressed="false">採用</button>
+      <button type="button" data-filter="reject" aria-pressed="false">棄却</button>
+      <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
+    </div>
+    <div class="exp-list" id="expList">
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0026<small>ラウンド20</small></div><div class="exp-body"><h3>量子化アキュムレータ（差分更新の整数化）</h3><p>探索側のアキュムレータを f32 から i32 維持に変更。評価誤差はコーパス2,000局面で<b>平均 0.27cp・最大 1.3cp</b> と無視できる水準。ベンチで Lv8 が中盤 <b>約370k → 410k ノード/秒</b> と約1割高速化。60局判定は 28勝31敗1分で有意差なしのため、速度の基盤改善として採用。<b>レベルの定義は不変、最強は Lv8 のまま</b>です。</p></div><span class="badge infra">基盤として採用</span></article>
+      <article class="exp" data-kind="reject"><div class="id">EXP-0026<small>ラウンド20</small></div><div class="exp-body"><h3>AVX-512 VNNI による尾部の高速化</h3><p>実装してスカラ版とのビット一致テストも通しましたが、実測では尾部（幅128）が <b>1,905ns</b> と AVX2 経路（約1,050ns）の<b>約1.8倍遅く</b>なりました。仮想化・共有CPU環境では512ビット命令が重くなるためで、コードは全て撤回。実行環境が変われば再評価に値します。</p></div><span class="badge reject">棄却</span></article>
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0025<small>ラウンド19</small></div><div class="exp-body"><h3>AVX2 尾部 ＋ 幅128を Lv8 として採用</h3><p>量子化 NNUE 尾部の内積に実行時検出の AVX2 経路を導入し、ビット一致を維持したまま尾部を幅64で <b>1,274 → 698ns</b>、幅128で <b>2,255 → 1,014ns</b> に短縮。その上で幅128を再判定し、300ms × 20局で Lv7 に <b>13勝7敗</b>。候補は平均 63,301 ノード対 Lv7 の 73,804 ノードと少なく読みながら、評価の質で上回りました。</p></div><span class="badge adopt">採用 → Lv8</span></article>
+      <article class="exp" data-kind="reject"><div class="id">EXP-0024<small>ラウンド18</small></div><div class="exp-body"><h3>幅128（高速化なしでの先行判定）</h3><p>固定ノードでは Lv7 に <b>13勝7敗</b> と質の向上を確認できた一方、300ms 判定では <b>6勝13敗1分</b>。候補は約22%少なくしか読めず、尾部のコスト約1.8倍が敗因でした。この時点では棄却し、「尾部を速くできれば再判定に値する」と記録 — それが次の EXP-0025 につながります。なお実行時幅切替のリファクタと重みの平坦化は基盤として残しました。</p></div><span class="badge reject">棄却（当時）</span></article>
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0023<small>—</small></div><div class="exp-body"><h3>Lv6 の自己ラベルで微調整 → Lv7</h3><p>量子化 NNUE を、Lv6 自身が付け直したラベルでファインチューニングした構成を Lv7 として採用。当時の最強となり、幅128の実験はこの Lv7 を基準に判定されました。</p></div><span class="badge adopt">採用 → Lv7</span></article>
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0020<small>—</small></div><div class="exp-body"><h3>量子化 NNUE（Stage 3）→ Lv6</h3><p>PST 評価の時代を終え、量子化 NNUE が初めて最強になった転機。重みは <code>nnue_weights_lv6.json</code>（約4.8MB）。以降 Lv6〜Lv8 の探索構成は Lv5 のものを引き継いでいます。</p></div><span class="badge adopt">採用 → Lv6</span></article>
+      <article class="exp" data-kind="infra"><div class="id">EXP-0012<small>2026-12-01 完了</small></div><div class="exp-body"><h3>相対ラダー測定（Lv1〜Lv5 の物差し）</h3><p>レベル同士の直接対決で棋力差を測る土台を構築。ハイライトは <b>Lv1 対 Lv5 で +76 Elo</b> — PST 時代の進歩を1つの数値で示せた測定です。この物差しが、後の Lishogi での絶対測定（錨）への橋渡しになりました。</p></div><span class="badge infra">測定基盤</span></article>
+    </div>
+  </section>
+
+  <!-- LISHOGI ANCHOR -->
+  <section aria-labelledby="h-anchor">
+    <div class="sec-head"><h2 id="h-anchor">Lishogi の錨 — 絶対棋力の測定</h2><p>身内の対決だけでは「世の中でどれくらい強いか」は分かりません。そこで Lishogi にボットを置き、対人 rated 対局で測っています。</p></div>
+    <div class="anchor-grid">
+      <div class="panel">
+        <h3>測定の進み具合（2026-12-06 時点）</h3>
+        <div class="big-num">2 <small>/ 目標 30 局（rated・錨として数える対局）</small></div>
+        <div class="bar" role="img" aria-label="目標30局に対して錨として有効な rated 対局は2局"><i></i></div>
+        <div class="bar-labels"><span>有効 2局</span><span>10局で暫定の錨</span><span>30局で正式な換算</span></div>
+        <ul>
+          <li>ボット <b>oki2a24bot1</b>（BOT アカウント）は Mac 上のブリッジ経由でオンライン待機中。受け付けるのは rated の realTime（通常形式）のみで、通信将棋やレートなしの挑戦は自動で辞退します</li>
+          <li>Lishogi 上の表示は通算12局・realTime レーティング <b>1778</b>（RD 237）。ただし 12月6日の自分のアカウントとの対局は自己対戦として<b>錨の数から除外</b>する決まり（ADR-0008）のため、有効数は上記の2局です</li>
+          <li>測定中はエンジンを凍結：ボットは重みなしの <b>Lv5 相当（PST）</b> のまま、Lv8 の強さはまだ測っていません。レーティングが解釈できる状態を保つためです（ADR-0013）</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3>やめどきの決め方（停止規則）</h3>
+        <p style="margin:0">感情で延ばし続けないよう、判定日と基準を先に決めてあります。</p>
+        <table class="tiers">
+          <tr><th>2027-01-31 時点の有効 rated 数</th><th>結論</th></tr>
+          <tr><td>30局以上・安定</td><td>正式な級・段への換算を行う</td></tr>
+          <tr><td>10〜29局</td><td>不確かさを明記した暫定の錨とする</td></tr>
+          <tr><td>10局未満</td><td>測定は失敗として閉じ、カジュアル対局からの推定のみ残す</td></tr>
+        </table>
+        <p style="margin:10px 0 0;color:var(--muted);font-size:13.5px">第1段階は 2026-12-16 まで受動的に待機。有効数がほぼ0なら、プロフィールでの募集告知 → フォーラム募集 → 他の BOT との rated 対局解禁、の順に能動策へ移ります。</p>
+      </div>
+    </div>
+    <div class="checkpoints" aria-label="チェックポイント">
+      <div class="next"><b>2026-12-16</b><span>次の判定日</span></div>
+      <div><b>2026-12-30</b><span>チェックポイント</span></div>
+      <div><b>2027-01-13</b><span>チェックポイント</span></div>
+      <div><b>2027-01-31</b><span>最終締切</span></div>
+    </div>
+  </section>
+
+  <!-- PRINCIPLES & TECH -->
+  <section aria-labelledby="h-prin">
+    <div class="sec-head"><h2 id="h-prin">進め方と技術メモ</h2><p>「なんとなく強くなった」では終えないための、プロジェクトの決まりごとです。</p></div>
+    <div class="principles">
+      <div class="panel">
+        <h3>開発の原則</h3>
+        <ul style="padding-left:20px;margin:0">
+          <li><b>実測で決める</b> — 性能の変更はベンチと対局判定なしに採用しない。AVX-512 の棄却も、幅128の再判定もこの原則から</li>
+          <li><b>TDD</b> — 振る舞いの変更はテストを先に書き、失敗を確認してから実装する</li>
+          <li><b>教師データは自前だけ</b> — 外部の棋譜は使わない。学習データはエンジン自身の自己対戦とラベル付けから作る</li>
+          <li><b>棄却も記録する</b> — うまくいかなかった実験とその数値を残し、同じ道を二度通らない</li>
+          <li><b>コミットは関心ごと単位</b> — 実装・テスト・文書を1つの関心でまとめ、常にビルドとテストが通る状態を保つ</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3>エンジンの素性</h3>
+        <dl class="kv">
+          <dt>実装</dt><dd>Rust（標準ライブラリのみ、外部クレートなし）</dd>
+          <dt>位置づけ</dt><dd>C++ 版は検証済みリファレンス、Python 版は起源として凍結</dd>
+          <dt>通信</dt><dd>USI プロトコル（ShogiHome / Lishogi ブリッジと接続）</dd>
+          <dt>高速化</dt><dd>AVX2 内積（実行時検出・ビット一致）、i32 量子化アキュムレータ</dd>
+          <dt>剪定など</dt><dd>NMP、LMR、置換表の詰みスコア正規化、SEE による取る手の順序付け</dd>
+          <dt>重みの読込</dt><dd>実行ファイル脇または作業フォルダから。無ければ PST にフォールバック</dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>正本はリポジトリ（コード・docs/history・ADR）にあります。このページはそれを読むための窓です。</span>
+    <span>最終反映: 2026-12-06（EXP-0026 まで）</span>
+  </footer>
+</div>
+
+<script>
+(function(){
+  var levels=[
+    {n:1,tag:"PST",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"初期の探索構成",exp:"—",desc:"プロジェクトの出発点となった最強構成。後の相対ラダー測定では、Lv5 との差が +76 Elo と測られ、PST 時代の進歩の大きさを示す基準点になりました。"},
+    {n:2,tag:"PST",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"Lv1 から改良した探索構成",exp:"—",desc:"当時の最強として凍結された構成。レベルの定義（探索構成＋評価器＋重み）はコード上の DIFFICULTY_LEVELS が正本で、過去の構成はいつでも再現できるよう残されています。"},
+    {n:3,tag:"PST",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"探索の改良を積み重ねた構成",exp:"—",desc:"PST 評価のまま探索側の改良で強くしていった時期の最強構成。詳細な実験経過はリポジトリの docs/history/（ラウンド1〜15）に保管されています。"},
+    {n:4,tag:"PST",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"PST 時代後期の構成",exp:"—",desc:"PST で到達できる強さを詰めていった時期の最強構成。次の Lv5 が PST の到達点となり、その探索構成が NNUE 時代（Lv6〜Lv8）にも引き継がれます。"},
+    {n:5,tag:"PST・最終",eval:"PST（駒の価値＋配置表）",weights:"なし",search:"NNUE 時代の土台となる探索構成",exp:"EXP-0012 でラダー測定",desc:"PST 評価のチャンピオン。Lishogi のボットは測定の解釈可能性を保つため、今もこの Lv5 相当（重みなし）で凍結されています。Lv6〜Lv8 の探索構成はこの Lv5 のものと同一です。開始局面の評価値は 0。"},
+    {n:6,tag:"NNUE 幅64",eval:"量子化 NNUE（Stage 3）",weights:"nnue_weights_lv6.json（約4.8MB）",search:"Lv5 と同一",exp:"EXP-0020 で採用",desc:"量子化 NNUE が初めて最強になった転機のレベル。PST の時代がここで終わりました。開始局面の評価値は +1。重みが読み込めない環境では Lv5 として振る舞います。"},
+    {n:7,tag:"NNUE 幅64",eval:"量子化 NNUE（Lv6 の自己ラベルで微調整）",weights:"nnue_weights_lv7.json（約4.8MB）",search:"Lv5 と同一",exp:"EXP-0023 で採用",desc:"Lv6 自身が付け直したラベルでファインチューニングした評価器を持つ、前世代の最強。幅128の実験（EXP-0024 / 0025）はすべてこの Lv7 を基準に判定されました。開始局面の評価値は +3。"},
+    {n:8,tag:"NNUE 幅128・現最強",eval:"量子化 NNUE（L1幅 128）",weights:"nnue_weights_lv8.json（約9.9MB）",search:"Lv5 と同一 ＋ NMP / LMR / SEE 順序付け",exp:"EXP-0025 で採用（2026-12-06）",desc:"現在地。固定ノードでは質の向上が見えていた幅128を、AVX2 による尾部の高速化で実時間でも勝てるようにして採用しました。300ms × 20局で Lv7 に 13勝7敗。その後の量子化アキュムレータ（EXP-0026）で約1割速くなりましたが、レベルの定義は変わらないため Lv8 のままです。開始局面の評価値は −6。"}
+  ];
+  var ladder=document.getElementById('ladder'), detail=document.getElementById('lvDetail');
+  levels.forEach(function(lv,i){
+    var b=document.createElement('button');
+    b.type='button'; b.className='lv-btn'; b.setAttribute('role','tab');
+    b.setAttribute('aria-selected', lv.n===8?'true':'false');
+    b.innerHTML=(lv.n===8?'<span class="now">現在の最強</span>':'')+'<span class="n">Lv'+lv.n+'</span><span class="t">'+lv.tag+'</span>';
+    b.addEventListener('click',function(){ select(lv.n); });
+    ladder.appendChild(b);
+  });
+  function select(n){
+    var lv=levels[n-1];
+    Array.prototype.forEach.call(ladder.children,function(b,i){ b.setAttribute('aria-selected', i===n-1?'true':'false'); });
+    detail.innerHTML='<h3>Lv'+lv.n+' — '+lv.tag+'</h3><p class="meta">'+lv.exp+'</p>'+
+      '<dl><div><dt>評価器</dt><dd>'+lv.eval+'</dd></div><div><dt>重み</dt><dd>'+lv.weights+'</dd></div><div><dt>探索</dt><dd>'+lv.search+'</dd></div></dl>'+
+      '<p>'+lv.desc+'</p>';
+  }
+  select(8);
+  // experiment filters
+  var btns=document.querySelectorAll('.filters button');
+  var exps=document.querySelectorAll('#expList .exp');
+  btns.forEach(function(btn){
+    btn.addEventListener('click',function(){
+      btns.forEach(function(x){x.setAttribute('aria-pressed','false');});
+      btn.setAttribute('aria-pressed','true');
+      var f=btn.getAttribute('data-filter');
+      exps.forEach(function(e){ e.hidden = !(f==='all'||e.getAttribute('data-kind')===f); });
+    });
+  });
+})();
+</script>
+</body>
+</html>
