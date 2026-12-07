@@ -69,6 +69,7 @@
 | [EXP-0027](experiments/0027-search-mutation-audit-round20.md) | 2026-12-06 | kept | testing, mutation | search.rs 監査（2回とも再起動で中断、約710行まで）。変更範囲の実質的な検出漏れ4件にテストを追加（acc_push_copy、TT空エントリ、同種持ち駒での取り×2）、等価変異3件を確定。残りは未変更の探索中核の従来水準と711行以降の未検証（既知の盲点） |
 | [EXP-0028](experiments/0028-lv8-teacher-finetune.md) | 2026-12-07 | kept | nnue, evaluation, training | EXP-0023 のレシピを Lv8 に再適用：Lv8 で 120,000 局面をリラベルし Lv8 重みからファインチューニング。選別 11–9、300ms で Lv8 に 14–5・1分と勝ち越し、Lv9 として採用 |
 | [EXP-0029](experiments/0029-lv9-teacher-finetune-selfplay.md) | 2026-12-07 | kept | nnue, evaluation, training | 世代交代の2世代目：Lv9 の自己対局 94,529 局面を Lv9 でリラベルしファインチューニング。選別 11–9、300ms で Lv9 に 12–8 と勝ち越し、Lv10 として採用。利得は逓減傾向 |
+| [EXP-0030](experiments/0030-ladder-with-lv9-lv10.md) | 2026-12-07 | kept | difficulty, benchmarking, elo | Lv9・Lv10 を含むラダー再測定（各60局・300ms）： Lv10 は Lv9 に −89・Lv8 に +12・Lv5 に +120、Lv9 は Lv8 に −23。Lv8〜Lv10 は非推移な三角形で 60 局では分離できず |
 
 ## 教訓（lessons）
 
