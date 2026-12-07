@@ -14,7 +14,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-SHARDS=8
+SHARDS=${SHARDS:-8}
 GAMES=500
 NODES=3000
 OUTDIR=mac-out/selfplay26
