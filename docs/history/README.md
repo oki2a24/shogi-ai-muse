@@ -22,7 +22,7 @@
 |---|---|---|---|---|
 | [ADR-0001](decisions/0001-from-scratch-no-external-assets.md) | 2026-11-28 | accepted | policy, training-data | ゼロから作る。他エンジンのコード・将棋ライブラリ・外部棋譜・外部クレートを使わない |
 | [ADR-0002](decisions/0002-rust-mainline.md) | 2026-11-28 | accepted | rust, python, cpp | 実装の系譜： Python が原点、C++ が検証済み参照、Rust が主力。Python は絶対の正解（オラクル）ではない |
-| [ADR-0003](decisions/0003-adoption-by-measured-matches.md) | 2026-11-29 | accepted | evaluation, matches | 採用は対局の実測で決める。静的指標では採用しない。2 段階ゲートはその運用形 |
+| [ADR-0003](decisions/0003-adoption-by-measured-matches.md) | 2026-11-29 | superseded by ADR-0016 | evaluation, matches | 採用は対局の実測で決める。静的指標では採用しない。2 段階ゲートはその運用形（運用形は ADR-0016 が継承・置換） |
 | [ADR-0004](decisions/0004-difficulty-levels.md) | 2026-11-29 | accepted | difficulty, usi, shogihome | Difficulty Lv1〜Lv5 で過去の強さを選べるようにした。定義は DIFFICULTY_LEVELS 表に一本化 |
 | [ADR-0005](decisions/0005-history-archive.md) | 2026-11-29 | accepted | documentation | 開発履歴をこのアーカイブに記録する。AGENTS.md には参照だけを置く |
 | [ADR-0006](decisions/0006-lishogi-strength-measurement.md) | 2026-12-01 | accepted | difficulty, lishogi, matches | Difficulty の棋力を級・段の目安で示すため、相対ラダー＋Lishogi 実測の錨＋換算表の方式を採用 |
@@ -35,6 +35,7 @@
 | [ADR-0013](decisions/0013-keep-lishogi-bot-engine-until-anchor-ends.md) | 2026-12-05 | accepted | lishogi, measurement, policy | Lishogi ボットのエンジンは錨測定の終了まで現状（重みなし・実質 Lv5 相当）に固定する。Lv6 採用（EXP-0020）を受けても測定対象を途中で変えない |
 | [ADR-0014](decisions/0014-adopted-weights-in-repo.md) | 2026-12-05 | accepted | difficulty, nnue, distribution, policy | 採用されたNNUE重みは段階別ファイル名（weights/nnue_weights_lv<N>.json）でリポジトリに置く。段階定義が評価器と重みファイル名を持ち、旧汎用名 nnue_weights.json は廃止 |
 | [ADR-0015](decisions/0015-close-nnue-retry-framework.md) | 2026-12-05 | accepted | nnue, policy | NNUE 再挑戦の入口条件枠組み（ADR-0010）を閉じる。NNUE が Lv6 として採用され役目を終えたため。以後の NNUE 改善は通常の強さラウンドとして扱う |
+| [ADR-0016](decisions/0016-adoption-testing-with-sprt.md) | 2026-12-07 | accepted | evaluation, matches, sprt | 採用判定の運用形をペア序盤＋SPRT に改める（H0: 0／H1: +35、α=β=0.05、上限1,000局）。ADR-0003 の原則は継承し、運用形のみ supersede。手順の正は docs/adoption-procedure.md |
 
 ## 実験（experiments、却下を含む）
 

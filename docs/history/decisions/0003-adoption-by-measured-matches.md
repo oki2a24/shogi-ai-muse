@@ -1,7 +1,7 @@
 ---
 id: ADR-0003
 type: decision
-status: accepted
+status: superseded
 date: 2026-11-29
 tags: [evaluation, matches]
 keywords: [adoption-gate, fixed-nodes, screening, texel, correlation]
@@ -9,7 +9,7 @@ components: [tools/match_usi.py]
 confidence: high
 deciders: [oki2a24, Muse]
 supersedes: null
-superseded_by: null
+superseded_by: ADR-0016
 related: [EXP-0002, EXP-0003, LES-0002]
 revisit_when: "計測の信頼性そのものが疑われる事象が起きたとき"
 ---
