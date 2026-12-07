@@ -58,7 +58,7 @@
   .sec-head h2{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:22px;margin:0}
   .sec-head p{margin:0;color:var(--muted);font-size:13.5px}
   /* ladder */
-  .ladder{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+  .ladder{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
   @media(max-width:760px){.ladder{grid-template-columns:repeat(3,1fr)}}
   .lv-btn{min-height:64px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:10px 6px 8px;text-align:center;border-radius:2px;position:relative}
   .lv-btn .n{font-family:"Hiragino Mincho ProN",serif;font-size:20px;font-weight:700;display:block;line-height:1.1}
@@ -125,21 +125,21 @@
   <div class="strip">
     <span><span class="dot"></span><b>Lishogi ボット稼働中</b> — rated・realTime のチャレンジ待ち</span>
     <span>公開リポジトリ: <a href="https://github.com/oki2a24/shogi-ai-muse" target="_blank" rel="noopener">oki2a24/shogi-ai-muse</a></span>
-    <span>スナップショット: <b>2026年12月7日</b>時点（夜間自律ラウンド / EXP-0033 まで）</span>
+    <span>スナップショット: <b>2026年12月8日</b>時点（夜間自律ラウンド / EXP-0034 まで）</span>
   </div>
 
   <!-- HERO: current strongest -->
   <div class="hero">
     <div class="hero-main">
-      <h1>現在の最強は <span class="lv">Lv10</span> —<br>幅128の量子化NNUE</h1>
-      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。夜間自律ラウンドで、教師の世代交代によるファインチューニングが2世代連続で実を結びました。</p>
+      <h1>現在の最強は <span class="lv">Lv11</span> —<br>幅256の量子化NNUE</h1>
+      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。夜間自律ラウンドのラウンド26「容量」で、NNUE 第1層の幅を128から256へ広げた構成が SPRT 本判定で H1 に到達し、新しい最強になりました。</p>
       <dl class="hero-facts">
-        <div><dt>評価器</dt><dd>量子化 NNUE <small>（L1幅 128）</small></dd></div>
-        <div><dt>採用</dt><dd>2026-12-07 <small>EXP-0029</small></dd></div>
-        <div><dt>重みファイル</dt><dd>nnue_weights_lv10.json <small>約 9.5 MB</small></dd></div>
-        <div><dt>探索</dt><dd>Lv5 の構成 <small>＋ NMP / LMR / SEE 順序付け</small></dd></div>
-        <div><dt>重みの作り方</dt><dd>Lv9 の自己対局データで <small>ファインチューニング</small></dd></div>
-        <div><dt>判定</dt><dd>300ms × 20局で Lv9 に <small>12勝8敗</small></dd></div>
+        <div><dt>評価器</dt><dd>量子化 NNUE <small>（L1幅 256）</small></dd></div>
+        <div><dt>採用</dt><dd>2026-12-08 <small>EXP-0034</small></dd></div>
+        <div><dt>重みファイル</dt><dd>nnue_weights_lv11.json</dd></div>
+        <div><dt>探索</dt><dd>Lv10 と同一 <small>（NMP / LMR / 置換表の詰みスコア正規化 / SEE 順序付けと負SEE格下げ）</small></dd></div>
+        <div><dt>重みの作り方</dt><dd>Lv10 の重みを関数保存的に拡張し、<small>Lv10 リラベルの120万局面で学習</small></dd></div>
+        <div><dt>判定</dt><dd>SPRT（300ms）162局で H1 到達 <small>98勝3分61敗・約 +81 Elo</small></dd></div>
       </dl>
     </div>
     <div class="hero-side">
@@ -164,10 +164,10 @@
 
   <!-- LEVELS -->
   <section aria-labelledby="h-levels">
-    <div class="sec-head"><h2 id="h-levels">レベルの変遷 Lv1 – Lv10</h2><p>新しい最強が生まれるたびに次のレベルとして追加し、過去のレベルは改番も削除もしない — それがこのプロジェクトの約束です。タップで詳細を表示します。</p></div>
+    <div class="sec-head"><h2 id="h-levels">レベルの変遷 Lv1 – Lv11</h2><p>新しい最強が生まれるたびに次のレベルとして追加し、過去のレベルは改番も削除もしない — それがこのプロジェクトの約束です。タップで詳細を表示します。</p></div>
     <div class="ladder" role="tablist" aria-label="レベル一覧" id="ladder"></div>
     <div class="lv-detail" id="lvDetail" role="tabpanel"></div>
-    <p style="color:var(--muted);font-size:13px;margin:10px 2px 0">レベルの定義はコード上の <code>DIFFICULTY_LEVELS</code>（<code>rust/src/search.rs</code>）が唯一の正本で、各行は「探索の構成 ＋ 評価器 ＋ 重みファイル名」の組です。Lv1〜Lv5 は重みファイルがあっても常に PST 評価で動き、Lv6〜Lv10 は量子化 NNUE の重みが読み込めない場合に Lv5 として振る舞います。Lv9・Lv10 では探索の構成は Lv5 系のまま、評価器の重みだけが世代交代しています。</p>
+    <p style="color:var(--muted);font-size:13px;margin:10px 2px 0">レベルの定義はコード上の <code>DIFFICULTY_LEVELS</code>（<code>rust/src/search.rs</code>）が唯一の正本で、各行は「探索の構成 ＋ 評価器 ＋ 重みファイル名」の組です。Lv1〜Lv5 は重みファイルがあっても常に PST 評価で動き、Lv6〜Lv11 は量子化 NNUE の重みが読み込めない場合に Lv5 として振る舞います。Lv9・Lv10 では探索の構成は Lv5 系のまま、評価器の重みだけが世代交代し、Lv11 では探索の構成は Lv10 と同一のまま、第1層の幅が 128 から 256 へ広がっています。</p>
   </section>
 
   <!-- EXPERIMENTS -->
@@ -180,6 +180,7 @@
       <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
     </div>
     <div class="exp-list" id="expList">
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0034<small>2026-12-08</small></div><div class="exp-body"><h3>ラウンド26：容量（NNUE 第1層の幅 128 → 256）→ Lv11</h3><p>NNUE 第1層の幅を <b>128 から 256</b> に拡大しました。初期化は Lv10 の重みを<b>関数保存的に拡張</b>（新規ユニットは初期状態で寄与ゼロ、初期関数が Lv10 と完全一致することを実測で確認）。学習データとレシピは EXP-0031 と同一（Lv10 リラベルの <b>120万局面</b>、delta-weight 6、lr 0.005、5エポック、raw-score）で、holdout は <b>1.5248 → 1.5072</b>（epoch 3 が最良）。選別（固定60kノード×20局）は <b>9勝11敗</b> と負け越しましたが、SPRT 本判定（300ms、H0: 0 / H1: +35 Elo）では <b>162局・98勝3分61敗</b>、LLR <b>+2.962</b> で H1 に到達し、<b>Lv11 として採用</b>しました（Elo 推定 約 <b>+81</b>）。候補の平均ノード数は幅256でノード単価が上がったため Lv10 より約 <b>16%</b> 少なかったものの、評価の質が上回りました。頭打ちだった教師ファインチューニングとは別の軸（容量）で Lv10 を超えた構成です。</p></div><span class="badge adopt">採用 → Lv11</span></article>
       <article class="exp" data-kind="infra"><div class="id">EXP-0033<small>2026-12-07</small></div><div class="exp-body"><h3>ラウンド25：推論速度の余力づくり（融合AVX2カーネル）</h3><p>profiling で量子化尾部の固定費が支配的（尾部 <b>760 ns</b> のうち約 <b>500 ns</b>）と特定し、尾部の第2層・第3層を行ごと計算から<b>転置ペアインターリーブ配置の融合AVX2カーネル</b>に置き換えました。尾部は <b>760 → 約350 ns（2.2倍）</b>、エンジン全体の nps も中盤・終盤とも向上（対比測定で <b>+5〜19%</b>）。評価値は<b>ビット単位で不変</b>（固定200kノードで10局面の探索出力が変更前と完全一致）で、<b>レベル定義は変更なし、最強は引き続き Lv10</b> です。次の容量ラウンドの見通しとして、第1層幅256の尾部は約 <b>339 ns</b> で、最適化前の幅128（760 ns）より速くなっています。</p></div><span class="badge infra">基盤として採用</span></article>
       <article class="exp" data-kind="infra"><div class="id">EXP-0032<small>2026-12-07</small></div><div class="exp-body"><h3>ラウンド24：検証基盤の強化（序盤局面集ペア対局＋SPRT）</h3><p>採用判定の基盤として、<b>序盤局面集によるペア対局</b>と <b>SPRT（逐次確率比検定）</b>を導入し、手順を <b>ADR-0016</b> として定式化しました（ADR-0003 の原則は継承し、運用形のみ置換）。検証対局では <b>Lv10 vs Lv5</b> が <b>128局</b>で H1 到達（<b>82–46</b>、勝率 <b>64.1%</b>・約 <b>+100 Elo</b>、ラダー EXP-0030 の +120 と整合）、<b>Lv9 vs Lv10</b> が <b>133局</b>で H0（<b>55–78</b>、「Lv9 が +35 Elo 強い」という仮説を棄却）。対局は1局ごとに状態を記録し、中断しても再開できます（実際に対局2が63局で中断し、復元して完走しました）。<b>エンジン本体と段階定義は変更なし、現在の最強は Lv10 のまま</b>です。</p></div><span class="badge infra">基盤整備</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0031<small>2026-12-07</small></div><div class="exp-body"><h3>ラウンド23：Lv11 挑戦（Lv10 教師・120万局面）</h3><p>Lv10 教師が Mac でリラベルした <b>120万局面</b> で Lv10 の重みをファインチューニング（holdout <b>1.5248 → 1.5034</b>）。選別（固定60kノード・20局）は <b>13勝6敗1分</b> と勝ち越しましたが、本判定（300ms）は第1セット <b>33–27</b>、追加セット <b>28–32</b> で、合計120局 <b>61–59</b>（Elo <b>+6</b>、95%区間 <b>−57〜+69</b>）と拮抗し、事前に定めた「拮抗＝不採用」のルールで<b>棄却</b>しました。教師ファインチューニングのレシピは頭打ちと判断し、次に Lv10 超えを狙う場合は容量・探索・データ混合など別の軸で挑む方針です。<b>最強は Lv10 のまま、Lv11 は追加していません</b>。</p></div><span class="badge reject">棄却</span></article>
@@ -262,7 +263,7 @@
 
   <footer>
     <span>正本はリポジトリ（コード・docs/history・ADR）にあります。このページはそれを読むための窓です。</span>
-    <span>最終反映: 2026-12-07（EXP-0033 まで）</span>
+    <span>最終反映: 2026-12-08（EXP-0034 まで）</span>
   </footer>
 </div>
 
@@ -278,14 +279,15 @@
     {n:7,tag:"NNUE 幅64",eval:"量子化 NNUE（Lv6 の自己ラベルで微調整）",weights:"nnue_weights_lv7.json（約4.8MB）",search:"Lv5 と同一",exp:"EXP-0023 で採用",desc:"Lv6 自身が付け直したラベルでファインチューニングした評価器を持つ、前世代の最強。幅128の実験（EXP-0024 / 0025）はすべてこの Lv7 を基準に判定されました。開始局面の評価値は +3。"},
     {n:8,tag:"NNUE 幅128",eval:"量子化 NNUE（L1幅 128）",weights:"nnue_weights_lv8.json（約9.5MB）",search:"Lv5 と同一 ＋ NMP / LMR / SEE 順序付け",exp:"EXP-0025 で採用（2026-12-06）",desc:"固定ノードでは質の向上が見えていた幅128を、AVX2 による尾部の高速化で実時間でも勝てるようにして採用しました。300ms × 20局で Lv7 に 13勝7敗。その後の量子化アキュムレータ（EXP-0026）で約1割速くなりましたが、レベルの定義は変わらないため Lv8 のままでした。開始局面の評価値は −5。次の Lv9 の教師になりました。"},
     {n:9,tag:"NNUE 幅128",eval:"量子化 NNUE（Lv8 のラベルで微調整）",weights:"nnue_weights_lv9.json（約9.5MB）",search:"Lv5 と同一",exp:"EXP-0028 で採用（2026-12-07）",desc:"Lv8 自身を教師にするレシピの再適用。Lv8 で round18 コーパスの 120,000 局面をリラベルし、Lv8 の重みからファインチューニングしました（holdout 1.6872 → 1.5856）。選別 11勝9敗、300ms × 20局で Lv8 に 14勝5敗1分。探索の構成は Lv5 系のまま、重みだけが世代交代しています。開始局面の評価値は +52。"},
-    {n:10,tag:"NNUE 幅128・現最強",eval:"量子化 NNUE（Lv9 の自己対局データで微調整）",weights:"nnue_weights_lv10.json（約9.5MB）",search:"Lv5 と同一",exp:"EXP-0029 で採用（2026-12-07）",desc:"現在地。Lv9 同士の自己対局 1,600 局から生成した 94,529 局面を Lv9 でリラベルし、ファインチューニングしました（holdout 1.9122 → 1.6089）。選別 11勝9敗、300ms × 20局で Lv9 に 12勝8敗。教師の世代交代は2世代連続で再現しましたが、勝ち越し幅は縮小し、利得は逓減傾向です。開始局面の評価値は −39。"}
+    {n:10,tag:"NNUE 幅128",eval:"量子化 NNUE（Lv9 の自己対局データで微調整）",weights:"nnue_weights_lv10.json（約9.5MB）",search:"Lv5 と同一",exp:"EXP-0029 で採用（2026-12-07）",desc:"Lv9 同士の自己対局 1,600 局から生成した 94,529 局面を Lv9 でリラベルし、ファインチューニングしました（holdout 1.9122 → 1.6089）。選別 11勝9敗、300ms × 20局で Lv9 に 12勝8敗。教師の世代交代は2世代連続で再現しましたが、勝ち越し幅は縮小し、利得は逓減傾向です。開始局面の評価値は −39。2026-12-08 に Lv11 が採用されるまで最強でした（Lv11 採用前の最強構成）。"},
+    {n:11,tag:"NNUE 幅256・現最強",eval:"量子化 NNUE（L1幅 256）",weights:"nnue_weights_lv11.json",search:"Lv10 と同一",exp:"EXP-0034 で採用（2026-12-08）",desc:"現在地。NNUE 第1層の幅を 128 から 256 に広げた構成で、初期化は Lv10 の重みを関数保存的に拡張しました（新規ユニットは初期状態で寄与ゼロ、初期関数は Lv10 と完全一致を実測で確認）。学習データとレシピは EXP-0031 と同一（Lv10 リラベルの 120万局面、delta-weight 6、lr 0.005、5エポック、raw-score）で、holdout は 1.5248 → 1.5072（epoch 3 が最良）。選別（固定60kノード×20局）は 9勝11敗でしたが、SPRT 本判定（300ms、H0: 0 / H1: +35 Elo）では 162局・98勝3分61敗、LLR +2.962 で H1 に到達し、Lv11 として採用されました（Elo 推定 約 +81）。候補の平均ノード数は Lv10 より約16%少なかったものの、評価の質が上回りました。探索の構成（NMP・LMR・置換表の詰みスコア正規化・SEE 順序付けと負SEE格下げ）は Lv10 と同一です。"}
   ];
   var ladder=document.getElementById('ladder'), detail=document.getElementById('lvDetail');
   levels.forEach(function(lv,i){
     var b=document.createElement('button');
     b.type='button'; b.className='lv-btn'; b.setAttribute('role','tab');
-    b.setAttribute('aria-selected', lv.n===10?'true':'false');
-    b.innerHTML=(lv.n===10?'<span class="now">現在の最強</span>':'')+'<span class="n">Lv'+lv.n+'</span><span class="t">'+lv.tag+'</span>';
+    b.setAttribute('aria-selected', lv.n===11?'true':'false');
+    b.innerHTML=(lv.n===11?'<span class="now">現在の最強</span>':'')+'<span class="n">Lv'+lv.n+'</span><span class="t">'+lv.tag+'</span>';
     b.addEventListener('click',function(){ select(lv.n); });
     ladder.appendChild(b);
   });
@@ -296,7 +298,7 @@
       '<dl><div><dt>評価器</dt><dd>'+lv.eval+'</dd></div><div><dt>重み</dt><dd>'+lv.weights+'</dd></div><div><dt>探索</dt><dd>'+lv.search+'</dd></div></dl>'+
       '<p>'+lv.desc+'</p>';
   }
-  select(10);
+  select(11);
   // experiment filters
   var btns=document.querySelectorAll('.filters button');
   var exps=document.querySelectorAll('#expList .exp');
