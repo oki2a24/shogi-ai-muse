@@ -805,10 +805,19 @@ impl InferenceNet {
 struct QuantTail {
     /// 第2層の重み（i8、HIDDEN×2*l1 を1本に平坦化したもの）。
     w2: Vec<i8>,
+    /// 第2層の重みの転置ペアインターリーブ配置（融合カーネル用）。
+    ///
+    /// 入力ペア p（入力 2p と 2p+1）×出力 j の順に、重みのペア
+    /// (W[j][2p], W[j][2p+1]) が並ぶ。内容は w2 の並べ替えだけで、
+    /// 値は変えていない。
+    w2t: Vec<i8>,
     /// 第2層のバイアス（アキュムレータと重みのスケール込み、i32）。
     b2: [i32; HIDDEN],
     /// 第3層の重み（i8、32→32）。
     w3: Vec<[i8; HIDDEN]>,
+    /// 第3層の重みの転置ペアインターリーブ配置（融合カーネル用）。
+    /// レイアウトは w2t と同じ規則。
+    w3t: Vec<i8>,
     /// 第3層のバイアス（第1隠れ層と重みのスケール込み、i32）。
     b3: [i32; HIDDEN],
     /// 出力層の重み（i8、32→1）。
@@ -867,14 +876,38 @@ impl QuantTail {
             .collect();
         let mut w4 = [0i8; HIDDEN];
         w4.copy_from_slice(&w4_q);
+        let w2_q: Vec<i8> = net
+            .w2
+            .iter()
+            .map(|v| (v * s_w2).round().clamp(-127.0, 127.0) as i8)
+            .collect();
+        let w3_q = quantize_arr_rows(&net.w3, s_w3);
+        // 融合カーネル用に、重みを「入力ペア×出力」の転置ペア
+        // インターリーブ配置へ並べ替える。並べ替えのみで値は
+        // 変えないため、計算結果はビット単位で従来と一致する。
+        let width = net.l1 * 2;
+        let mut w2t = vec![0i8; width * HIDDEN];
+        for p in 0..width / 2 {
+            for j in 0..HIDDEN {
+                let dst = (p * HIDDEN + j) * 2;
+                w2t[dst] = w2_q[j * width + 2 * p];
+                w2t[dst + 1] = w2_q[j * width + 2 * p + 1];
+            }
+        }
+        let mut w3t = vec![0i8; HIDDEN * HIDDEN];
+        for p in 0..HIDDEN / 2 {
+            for (j, row) in w3_q.iter().enumerate() {
+                let dst = (p * HIDDEN + j) * 2;
+                w3t[dst] = row[2 * p];
+                w3t[dst + 1] = row[2 * p + 1];
+            }
+        }
         QuantTail {
-            w2: net
-                .w2
-                .iter()
-                .map(|v| (v * s_w2).round().clamp(-127.0, 127.0) as i8)
-                .collect(),
+            w2: w2_q,
+            w2t,
             b2: quantize_bias(&net.b2, Q_ACC_SCALE * s_w2),
-            w3: quantize_arr_rows(&net.w3, s_w3),
+            w3: w3_q,
+            w3t,
             b3: quantize_bias(&net.b3, Q_H1_SCALE * s_w3),
             w4,
             b4: net.b4,
@@ -944,7 +977,43 @@ impl QuantTail {
     }
 
     /// 量子化済みのアキュムレータ（i16）から尾部を計算する。
+    ///
+    /// AVX2 が使えて入力長が偶数なら融合カーネル、それ以外は
+    /// 従来経路（forward_aq_scalar）で計算する。どちらの経路も
+    /// 整数演算だけで、結果はビット単位で一致する。
     fn forward_aq(&self, aq: &[i16]) -> f32 {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if avx2_available() && aq.len().is_multiple_of(2) {
+                return unsafe { self.forward_aq_fused(aq) };
+            }
+        }
+        self.forward_aq_scalar(aq)
+    }
+
+    /// 尾部を融合カーネル（AVX2）で計算する。
+    ///
+    /// 第2層・第3層とも、出力32本をレジスタ内アキュムレータに
+    /// 保持したまま入力ペアを走査するため、行ごとの内積呼び
+    /// 出しと水平リダクションが不要になる。
+    ///
+    /// # Safety
+    /// 呼び出し側は AVX2 が使えることと、入力長が偶数である
+    /// ことを確認すること。
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn forward_aq_fused(&self, aq: &[i16]) -> f32 {
+        let mut h1 = [0i16; HIDDEN];
+        fused_layer32_avx2(&self.w2t, &self.b2, aq, self.mult_h1, &mut h1);
+        let mut h2 = [0i16; HIDDEN];
+        fused_layer32_avx2(&self.w3t, &self.b3, &h1, self.mult_h2, &mut h2);
+        let sum = dot_i8_i16_avx2(&self.w4, &h2);
+        self.b4 + sum as f32 * self.out_scale
+    }
+
+    /// 量子化済みのアキュムレータ（i16）から尾部を計算する
+    /// （従来経路）。
+    fn forward_aq_scalar(&self, aq: &[i16]) -> f32 {
         let width = aq.len();
         let mut h1 = [0i16; HIDDEN];
         if avx2_available() {
@@ -1058,6 +1127,62 @@ unsafe fn dot_i8_i16_avx2(w: &[i8], a: &[i16]) -> i32 {
         k += 1;
     }
     sum
+}
+
+/// 転置ペアインターリーブ配置の重みで「32出力の全結合＋
+/// 再量子化」を計算する（AVX2）。
+///
+/// wt のレイアウトは、入力ペア p（入力 2p と 2p+1）×出力 j の
+/// 順に重みのペア (W[j][2p], W[j][2p+1]) が並ぶ。入力ペアを
+/// 全レーンに複製したベクトルと madd で掛けると、各レーンが
+/// 「出力 j の、入力ペア p ぶんの部分和」になるため、出力32本
+/// を4本のレジスタ内アキュムレータに保持したまま全入力ペアを
+/// 走査できる。加算は整数演算だけで、順序を変えても部分和の
+/// 絶対値は従来の行ごと内積が仮定する総和の範囲に収まるため、
+/// 結果はビット単位で一致する。
+///
+/// # Safety
+/// 呼び出し側は AVX2 が使えることを実行時検出で確認し、
+/// input の長さが偶数であること、wt の長さが
+/// (input の長さ / 2) × HIDDEN × 2 であることを保証すること。
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fused_layer32_avx2(
+    wt: &[i8],
+    bias: &[i32; HIDDEN],
+    input: &[i16],
+    mult: i64,
+    out: &mut [i16; HIDDEN],
+) {
+    use std::arch::x86_64::*;
+    let mut acc0 = _mm256_loadu_si256(bias.as_ptr() as *const __m256i);
+    let mut acc1 = _mm256_loadu_si256(bias.as_ptr().add(8) as *const __m256i);
+    let mut acc2 = _mm256_loadu_si256(bias.as_ptr().add(16) as *const __m256i);
+    let mut acc3 = _mm256_loadu_si256(bias.as_ptr().add(24) as *const __m256i);
+    for p in 0..input.len() / 2 {
+        let pair_bits = (input[2 * p] as u16 as u32) | ((input[2 * p + 1] as u16 as u32) << 16);
+        let pair = _mm256_set1_epi32(pair_bits as i32);
+        let base = p * HIDDEN * 2;
+        let w0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(wt.as_ptr().add(base) as *const __m128i));
+        let w1 =
+            _mm256_cvtepi8_epi16(_mm_loadu_si128(wt.as_ptr().add(base + 16) as *const __m128i));
+        let w2v =
+            _mm256_cvtepi8_epi16(_mm_loadu_si128(wt.as_ptr().add(base + 32) as *const __m128i));
+        let w3v =
+            _mm256_cvtepi8_epi16(_mm_loadu_si128(wt.as_ptr().add(base + 48) as *const __m128i));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(w0, pair));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(w1, pair));
+        acc2 = _mm256_add_epi32(acc2, _mm256_madd_epi16(w2v, pair));
+        acc3 = _mm256_add_epi32(acc3, _mm256_madd_epi16(w3v, pair));
+    }
+    let mut sums = [0i32; HIDDEN];
+    _mm256_storeu_si256(sums.as_mut_ptr() as *mut __m256i, acc0);
+    _mm256_storeu_si256(sums.as_mut_ptr().add(8) as *mut __m256i, acc1);
+    _mm256_storeu_si256(sums.as_mut_ptr().add(16) as *mut __m256i, acc2);
+    _mm256_storeu_si256(sums.as_mut_ptr().add(24) as *mut __m256i, acc3);
+    for j in 0..HIDDEN {
+        out[j] = requant_i16(sums[j], mult);
+    }
 }
 
 /// 重みJSONを読むための最小限のJSON値。
@@ -1334,6 +1459,34 @@ mod tests {
                 .sum();
             let fast = unsafe { dot_i8_i16_avx2(&w, &a) };
             assert_eq!(scalar, fast, "n={n}");
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn 融合カーネルは従来経路とビット単位で一致する() {
+        // why: 融合カーネルは高速化のための置き換えであり、重みの
+        // 転置配置とレジスタ内蓄積で加算の順序が変わっても、整数
+        // 演算である限り評価値は1ビットも変わらないことを固定
+        // する。変われば対局結果まで変わり、速度だけの変更では
+        // なくなる。入力は i16 の全範囲から作り、クランプ境界や
+        // 大きな部分和でも一致するようにする。
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut rng = Rng::new(20261207);
+        for l1 in [32usize, 64, 128] {
+            let net = InferenceNet::from_network(&Network::new_with_l1(99, l1));
+            let tail = QuantTail::from_net(&net);
+            let width = l1 * 2;
+            for _ in 0..200 {
+                let aq: Vec<i16> = (0..width)
+                    .map(|_| ((rng.next_u64() % 65536) as i32 - 32768) as i16)
+                    .collect();
+                let expected = tail.forward_aq_scalar(&aq);
+                let fused = unsafe { tail.forward_aq_fused(&aq) };
+                assert_eq!(expected.to_bits(), fused.to_bits(), "l1={l1}");
+            }
         }
     }
 
