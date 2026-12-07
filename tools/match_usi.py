@@ -73,14 +73,18 @@ class Engine:
         self.proc.stdin.write(line + "\n")
         self.proc.stdin.flush()
 
-    def bestmove(self, moves_usi, movetime):
+    def bestmove(self, moves_usi, movetime, start_sfen=None):
         """現在の棋譜に対する最善手をエンジンに聞く。
 
         movetime が "n<数値>" の形式なら固定ノード数で指させる
         （マシンの負荷に左右されない比較用）。
+        start_sfen を渡すと、その局面を開始局面として送る。
         返り値は (最善手, 最終 info の辞書または None)。
         """
-        position = "position startpos"
+        if start_sfen is not None:
+            position = f"position sfen {start_sfen}"
+        else:
+            position = "position startpos"
         if moves_usi:
             position += " moves " + " ".join(moves_usi)
         self.send(position)
@@ -103,12 +107,15 @@ class Engine:
 
 
 def play_game(engine_a, engine_b, a_is_sente, seed, movetime,
-              records, game_no, name_a, name_b):
+              records, game_no, name_a, name_b, start_sfen=None):
     """1局指し、(勝者, 手数) を返す。勝者は 'A' / 'B' / 'draw'。
 
     エンジンの手ごとの記録は records へ追加する。
+    start_sfen を渡すとその局面から開始し、序盤のランダムな
+    手は指さない（局面集からの対局用）。
     """
-    board = Board.from_sfen(STARTPOS_SFEN)
+    board = Board.from_sfen(
+        start_sfen if start_sfen is not None else STARTPOS_SFEN)
     rng = random.Random(seed)
     moves_usi = []
     seen = {board.hash: 1}
@@ -117,12 +124,13 @@ def play_game(engine_a, engine_b, a_is_sente, seed, movetime,
         if not legal:
             winner_is_sente = board.turn != 1  # 手番側に手がなく負け
             return ("A" if winner_is_sente == a_is_sente else "B"), ply
-        if ply < 4:
+        if start_sfen is None and ply < 4:
             move = rng.choice(legal)
         else:
             sente_turn = board.turn == 1
             engine = engine_a if sente_turn == a_is_sente else engine_b
-            usi, info = engine.bestmove(moves_usi, movetime)
+            usi, info = engine.bestmove(moves_usi, movetime,
+                                        start_sfen=start_sfen)
             records.append({
                 "game": game_no,
                 "ply": ply,
