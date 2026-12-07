@@ -1732,6 +1732,62 @@ mod tests {
     }
 
     #[test]
+    fn quantized_tail_b3_bias_path() {
+        // why: b3 の量子化スケール（Q_H1_SCALE × 重みスケール）が
+        // 壊れると、b3 が効く局面でだけ評価がずれる。既存テストの
+        // ネットは b3 が全て0で、この経路の変異を検出できて
+        // いなかった。b3[0]=2 を恒等な下流に通し、出力が
+        // b4 + 2 になることを確認する（変異テストの検出漏れ対応）。
+        let mut net = Network::new(0);
+        for row in net.w2.iter_mut() {
+            *row = vec![0.0; L1 * 2];
+        }
+        for row in net.w3.iter_mut() {
+            *row = [0.0; HIDDEN];
+        }
+        net.w3[0][0] = 1.0;
+        net.w4 = [0.0; HIDDEN];
+        net.w4[0] = 1.0;
+        net.b2 = [0.0; HIDDEN];
+        net.b3 = [0.0; HIDDEN];
+        net.b3[0] = 2.0;
+        net.b4 = 10.0;
+        let mut quant = InferenceNet::from_network(&net);
+        quant.enable_quantized_tail();
+        let acc = vec![0.0f32; L1 * 2];
+        let out = quant.forward_acc(&acc);
+        assert!((out - 12.0).abs() < 0.05, "out {out}");
+    }
+
+    #[test]
+    fn quantized_tail_negative_w2_chain() {
+        // why: 第2層の重みの量子化クランプは負側（-127）にも効く。
+        // 負の重みと負の入力の積が正しく正へ戻ることを確認する。
+        // クランプの下限が壊れると負の重みが全て +127 に化けて
+        // 符号が反転する（変異テストの検出漏れ対応）。
+        let mut net = Network::new(0);
+        for row in net.w2.iter_mut() {
+            *row = vec![0.0; L1 * 2];
+        }
+        for row in net.w3.iter_mut() {
+            *row = [0.0; HIDDEN];
+        }
+        net.w2[0][0] = -1.0;
+        net.w3[0][0] = 1.0;
+        net.w4 = [0.0; HIDDEN];
+        net.w4[0] = 1.0;
+        net.b2 = [0.0; HIDDEN];
+        net.b3 = [0.0; HIDDEN];
+        net.b4 = 0.0;
+        let mut quant = InferenceNet::from_network(&net);
+        quant.enable_quantized_tail();
+        let mut acc = vec![0.0f32; L1 * 2];
+        acc[0] = -0.5;
+        let out = quant.forward_acc(&acc);
+        assert!((out - 0.5).abs() < 0.02, "out {out}");
+    }
+
+    #[test]
     fn quantized_tail_bias_path() {
         // why: 重みがゼロでもバイアスb2がReLUを通って出力に効く
         // 経路（バイアスの量子化を含む）を確認する。b2[0]=2なら
