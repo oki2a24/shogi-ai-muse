@@ -125,7 +125,7 @@
   <div class="strip">
     <span><span class="dot"></span><b>Lishogi ボット稼働中</b> — rated・realTime のチャレンジ待ち</span>
     <span>公開リポジトリ: <a href="https://github.com/oki2a24/shogi-ai-muse" target="_blank" rel="noopener">oki2a24/shogi-ai-muse</a></span>
-    <span>スナップショット: <b>2026年12月7日</b>時点（夜間自律ラウンド / EXP-0029 まで）</span>
+    <span>スナップショット: <b>2026年12月7日</b>時点（夜間自律ラウンド / EXP-0033 まで）</span>
   </div>
 
   <!-- HERO: current strongest -->
@@ -180,6 +180,7 @@
       <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
     </div>
     <div class="exp-list" id="expList">
+      <article class="exp" data-kind="infra"><div class="id">EXP-0033<small>2026-12-07</small></div><div class="exp-body"><h3>ラウンド25：推論速度の余力づくり（融合AVX2カーネル）</h3><p>profiling で量子化尾部の固定費が支配的（尾部 <b>760 ns</b> のうち約 <b>500 ns</b>）と特定し、尾部の第2層・第3層を行ごと計算から<b>転置ペアインターリーブ配置の融合AVX2カーネル</b>に置き換えました。尾部は <b>760 → 約350 ns（2.2倍）</b>、エンジン全体の nps も中盤・終盤とも向上（対比測定で <b>+5〜19%</b>）。評価値は<b>ビット単位で不変</b>（固定200kノードで10局面の探索出力が変更前と完全一致）で、<b>レベル定義は変更なし、最強は引き続き Lv10</b> です。次の容量ラウンドの見通しとして、第1層幅256の尾部は約 <b>339 ns</b> で、最適化前の幅128（760 ns）より速くなっています。</p></div><span class="badge infra">基盤として採用</span></article>
       <article class="exp" data-kind="infra"><div class="id">EXP-0032<small>2026-12-07</small></div><div class="exp-body"><h3>ラウンド24：検証基盤の強化（序盤局面集ペア対局＋SPRT）</h3><p>採用判定の基盤として、<b>序盤局面集によるペア対局</b>と <b>SPRT（逐次確率比検定）</b>を導入し、手順を <b>ADR-0016</b> として定式化しました（ADR-0003 の原則は継承し、運用形のみ置換）。検証対局では <b>Lv10 vs Lv5</b> が <b>128局</b>で H1 到達（<b>82–46</b>、勝率 <b>64.1%</b>・約 <b>+100 Elo</b>、ラダー EXP-0030 の +120 と整合）、<b>Lv9 vs Lv10</b> が <b>133局</b>で H0（<b>55–78</b>、「Lv9 が +35 Elo 強い」という仮説を棄却）。対局は1局ごとに状態を記録し、中断しても再開できます（実際に対局2が63局で中断し、復元して完走しました）。<b>エンジン本体と段階定義は変更なし、現在の最強は Lv10 のまま</b>です。</p></div><span class="badge infra">基盤整備</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0031<small>2026-12-07</small></div><div class="exp-body"><h3>ラウンド23：Lv11 挑戦（Lv10 教師・120万局面）</h3><p>Lv10 教師が Mac でリラベルした <b>120万局面</b> で Lv10 の重みをファインチューニング（holdout <b>1.5248 → 1.5034</b>）。選別（固定60kノード・20局）は <b>13勝6敗1分</b> と勝ち越しましたが、本判定（300ms）は第1セット <b>33–27</b>、追加セット <b>28–32</b> で、合計120局 <b>61–59</b>（Elo <b>+6</b>、95%区間 <b>−57〜+69</b>）と拮抗し、事前に定めた「拮抗＝不採用」のルールで<b>棄却</b>しました。教師ファインチューニングのレシピは頭打ちと判断し、次に Lv10 超えを狙う場合は容量・探索・データ混合など別の軸で挑む方針です。<b>最強は Lv10 のまま、Lv11 は追加していません</b>。</p></div><span class="badge reject">棄却</span></article>
       <article class="exp" data-kind="infra"><div class="id">EXP-0030<small>2026-12-07</small></div><div class="exp-body"><h3>ラダー再測定（Lv9・Lv10 を含む）</h3><p>Lv9・Lv10 を含むペアを <b>各60局・1手300ms</b>（EXP-0022 と同条件）で再測定しました。結果は <b>Lv9–Lv10: 36–21・3分け</b>（Lv9 の勝ち越し、Lv10 の Elo 差 <b>−89</b>）、<b>Lv8–Lv10: 29–31</b>（Lv10 <b>+12</b>）、<b>Lv8–Lv9: 31–27・2分け</b>（Lv8 の勝ち越し、Lv9 の Elo 差 <b>−23</b>）、<b>Lv5–Lv10: 20–40</b>（Lv10 <b>+120</b>）。Lv8〜Lv10 の3者は非推移な三角形をなし、60局の測定誤差（95%区間 <b>±90 程度</b>）の範囲では分離できませんでした — 教師ファインチューニング世代の利得が逓減しているという EXP-0029 の観察と整合します。総幅の主値は直接対決の <b>Lv5–Lv10 = +120</b> です。<b>段階定義は変更していません（測定のみ）</b>。</p></div><span class="badge infra">測定のみ</span></article>
@@ -261,7 +262,7 @@
 
   <footer>
     <span>正本はリポジトリ（コード・docs/history・ADR）にあります。このページはそれを読むための窓です。</span>
-    <span>最終反映: 2026-12-07（EXP-0029 まで）</span>
+    <span>最終反映: 2026-12-07（EXP-0033 まで）</span>
   </footer>
 </div>
 
