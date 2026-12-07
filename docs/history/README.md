@@ -72,6 +72,7 @@
 | [EXP-0029](experiments/0029-lv9-teacher-finetune-selfplay.md) | 2026-12-07 | kept | nnue, evaluation, training | 世代交代の2世代目：Lv9 の自己対局 94,529 局面を Lv9 でリラベルしファインチューニング。選別 11–9、300ms で Lv9 に 12–8 と勝ち越し、Lv10 として採用。利得は逓減傾向 |
 | [EXP-0030](experiments/0030-ladder-with-lv9-lv10.md) | 2026-12-07 | kept | difficulty, benchmarking, elo | Lv9・Lv10 を含むラダー再測定（各60局・300ms）： Lv10 は Lv9 に −89・Lv8 に +12・Lv5 に +120、Lv9 は Lv8 に −23。Lv8〜Lv10 は非推移な三角形で 60 局では分離できず |
 | [EXP-0031](experiments/0031-lv10-teacher-finetune-1.2m.md) | 2026-12-07 | rejected | nnue, evaluation, training | ラウンド23（Lv11 挑戦）： Lv10 教師の 120 万局面でファインチューニング。選別 13–6 も 300ms 判定は合計120局で 61–59（Elo +6、区間 −57〜+69）と拮抗し不採用。教師ファインチューニングは頭打ちと判断 |
+| [EXP-0032](experiments/0032-paired-openings-sprt-foundation.md) | 2026-12-07 | kept | evaluation, matches, sprt | ラウンド24（検証基盤）： ペア序盤＋SPRT を導入（ADR-0016）。検証では Lv10 vs Lv5 が 128 局で H1（82–46、ラダー +120 と整合）、Lv9 vs Lv10 が 133 局で H0（55–78）。再起動からの再開も実証 |
 
 ## 教訓（lessons）
 
