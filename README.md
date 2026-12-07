@@ -17,12 +17,13 @@ ShogiHome で対局する手順を、対象別に用意しています。
 
 ## 強さの段階（Difficulty）
 
-USI オプション `Difficulty` で Lv1〜Lv10 を選べます。段階は開発の
+USI オプション `Difficulty` で Lv1〜Lv11 を選べます。段階は開発の
 強化履歴に1つずつ対応し、過去の強さをそのまま再現します。既定は
-最強の Lv10（量子化NNUE評価、第1層の幅128）です。
+最強の Lv11（量子化NNUE評価、第1層の幅256）です。
 
-Lv10・Lv9・Lv8・Lv7・Lv6 で学習型評価を使うには、それぞれの重みファイル
-`weights/nnue_weights_lv10.json` / `weights/nnue_weights_lv9.json` /
+Lv11・Lv10・Lv9・Lv8・Lv7・Lv6 で学習型評価を使うには、それぞれの重みファイル
+`weights/nnue_weights_lv11.json` / `weights/nnue_weights_lv10.json` /
+`weights/nnue_weights_lv9.json` /
 `weights/nnue_weights_lv8.json` /
 `weights/nnue_weights_lv7.json` / `weights/nnue_weights_lv6.json`
 をエンジン本体の隣に同じ名前でコピーしてください。重みファイルが
