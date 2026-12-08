@@ -125,7 +125,7 @@
   <div class="strip">
     <span><span class="dot"></span><b>Lishogi ボット稼働中</b> — rated・realTime のチャレンジ待ち</span>
     <span>公開リポジトリ: <a href="https://github.com/oki2a24/shogi-ai-muse" target="_blank" rel="noopener">oki2a24/shogi-ai-muse</a></span>
-    <span>スナップショット: <b>2026年12月8日</b>時点（夜間自律ラウンド / EXP-0035 まで）</span>
+    <span>スナップショット: <b>2026年12月8日</b>時点（夜間自律ラウンド / EXP-0036 まで）</span>
   </div>
 
   <!-- HERO: current strongest -->
@@ -180,6 +180,7 @@
       <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
     </div>
     <div class="exp-list" id="expList">
+      <article class="exp" data-kind="reject"><div class="id">EXP-0036<small>2026-12-08</small></div><div class="exp-body"><h3>ラウンド28：探索の再調整（NMP 基本削減量 2 → 3）</h3><p>NMP（ヌルムーブ剪定）の<b>基本削減量を 2 から 3</b> へ上げる候補を <b>ADR-0016</b> の SPRT 本判定（300ms）で判定しました。事前の固定深さベンチでは同深さのノード数が <b>13〜30%</b> 減ることを確認していましたが、本判定は <b>749局・372勝13分364敗</b>、LLR <b>−3.042</b> で H0 に到達し<b>却下</b>しました。Elo 推定は <b>+4</b>（95%区間 <b>−21〜+29</b>）で Lv11 と実質互角 — 読みの効率化が実戦の強さには結びつきませんでした。<b>最強構成は Lv11 のまま変更なし</b>です。このラウンドで、合意済みの5軸（検証基盤・推論速度・容量・データ混合／レシピ刷新・探索の再調整）は一巡しました。</p></div><span class="badge reject">却下</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0035<small>2026-12-08</small></div><div class="exp-body"><h3>ラウンド27：データ混合・レシピ刷新（Lv11 教師）</h3><p>Lv11 教師で新規自己対局 <b>171,600局面</b> と未使用スライス <b>120,000局面</b> を全量リラベルして混合し、Lv11 の重みからファインチューニングした候補を <b>ADR-0016</b> で判定しました。選別（固定60kノード×20局）は <b>10–10</b> と互角、SPRT 本判定（300ms）は <b>619局・307勝7分305敗</b>、LLR <b>−2.968</b> で H0 に到達したため<b>却下</b>しました。Elo 推定は <b>+1</b>（95%区間 <b>−26〜+28</b>）で Lv11 と実質互角 — 自己教師レシピは Lv11 でも収束済みと判断しました。<b>最強構成は Lv11 のまま変更なし</b>です。なお Mac の新規自己対局コーパスは未到着のため、候補Bは構成しませんでした。</p></div><span class="badge reject">却下</span></article>
       <article class="exp" data-kind="adopt"><div class="id">EXP-0034<small>2026-12-08</small></div><div class="exp-body"><h3>ラウンド26：容量（NNUE 第1層の幅 128 → 256）→ Lv11</h3><p>NNUE 第1層の幅を <b>128 から 256</b> に拡大しました。初期化は Lv10 の重みを<b>関数保存的に拡張</b>（新規ユニットは初期状態で寄与ゼロ、初期関数が Lv10 と完全一致することを実測で確認）。学習データとレシピは EXP-0031 と同一（Lv10 リラベルの <b>120万局面</b>、delta-weight 6、lr 0.005、5エポック、raw-score）で、holdout は <b>1.5248 → 1.5072</b>（epoch 3 が最良）。選別（固定60kノード×20局）は <b>9勝11敗</b> と負け越しましたが、SPRT 本判定（300ms、H0: 0 / H1: +35 Elo）では <b>162局・98勝3分61敗</b>、LLR <b>+2.962</b> で H1 に到達し、<b>Lv11 として採用</b>しました（Elo 推定 約 <b>+81</b>）。候補の平均ノード数は幅256でノード単価が上がったため Lv10 より約 <b>16%</b> 少なかったものの、評価の質が上回りました。頭打ちだった教師ファインチューニングとは別の軸（容量）で Lv10 を超えた構成です。</p></div><span class="badge adopt">採用 → Lv11</span></article>
       <article class="exp" data-kind="infra"><div class="id">EXP-0033<small>2026-12-07</small></div><div class="exp-body"><h3>ラウンド25：推論速度の余力づくり（融合AVX2カーネル）</h3><p>profiling で量子化尾部の固定費が支配的（尾部 <b>760 ns</b> のうち約 <b>500 ns</b>）と特定し、尾部の第2層・第3層を行ごと計算から<b>転置ペアインターリーブ配置の融合AVX2カーネル</b>に置き換えました。尾部は <b>760 → 約350 ns（2.2倍）</b>、エンジン全体の nps も中盤・終盤とも向上（対比測定で <b>+5〜19%</b>）。評価値は<b>ビット単位で不変</b>（固定200kノードで10局面の探索出力が変更前と完全一致）で、<b>レベル定義は変更なし、最強は引き続き Lv10</b> です。次の容量ラウンドの見通しとして、第1層幅256の尾部は約 <b>339 ns</b> で、最適化前の幅128（760 ns）より速くなっています。</p></div><span class="badge infra">基盤として採用</span></article>
@@ -264,7 +265,7 @@
 
   <footer>
     <span>正本はリポジトリ（コード・docs/history・ADR）にあります。このページはそれを読むための窓です。</span>
-    <span>最終反映: 2026-12-08（EXP-0035 まで）</span>
+    <span>最終反映: 2026-12-08（EXP-0036 まで）</span>
   </footer>
 </div>
 
