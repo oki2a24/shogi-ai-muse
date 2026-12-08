@@ -75,6 +75,7 @@
 | [EXP-0032](experiments/0032-paired-openings-sprt-foundation.md) | 2026-12-07 | kept | evaluation, matches, sprt | ラウンド24（検証基盤）： ペア序盤＋SPRT を導入（ADR-0016）。検証では Lv10 vs Lv5 が 128 局で H1（82–46、ラダー +120 と整合）、Lv9 vs Lv10 が 133 局で H0（55–78）。再起動からの再開も実証 |
 | [EXP-0033](experiments/0033-fused-avx2-tail-kernel.md) | 2026-12-07 | kept | nnue, evaluation, performance | ラウンド25（推論速度の余力）： 尾部の固定費（760 ns 中約500 ns）を profiling で特定し、転置ペアインターリーブ配置の融合AVX2カーネルで尾部 760→約350 ns（2.2倍）。ビット単位で等価（10局面の探索出力が完全一致）。幅256の尾部は約339 ns で現行の最適化前より速く、容量ラウンドの余力を確保 |
 | [EXP-0034](experiments/0034-width-256-expansion.md) | 2026-12-08 | kept | nnue, evaluation, training, capacity | ラウンド26（容量）： L1幅 128→256。Lv10重みを関数保存的に拡張（初期関数＝Lv10 を実測で確認）し、EXP-0031 と同一データ・同一レシピで学習。SPRT 本判定 162局で 98勝3分61敗（LLR +2.962）で H1、Lv11 採用。平均ノードは約16%減でも質が上回った |
+| [EXP-0035](experiments/0035-lv11-teacher-data-mixing.md) | 2026-12-08 | rejected | nnue, evaluation, training | ラウンド27（データ混合・レシピ刷新）： Lv11 教師で新規自己対局 171,600 局面＋未使用スライス 120,000 局面を全量リラベルして混合し、Lv11 からファインチューニング。選別 10–10、SPRT 本判定 619 局で 307勝7分305敗（LLR −2.968）で H0、却下。Elo 推定 +1 で実質互角。自己教師レシピは Lv11 でも収束済みと判断。Mac コーパスは未到着のため候補Bは構成せず |
 
 ## 教訓（lessons）
 
