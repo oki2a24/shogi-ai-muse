@@ -737,9 +737,7 @@ impl InferenceNet {
         let l1 = self.l1;
         let row = &self.w1_q[feature * l1..(feature + 1) * l1];
         let half = if feature < INPUT_HALF { 0 } else { l1 };
-        for (dst, v) in acc[half..half + l1].iter_mut().zip(row.iter()) {
-            *dst += sign * v;
-        }
+        acc_add_row_q(&mut acc[half..half + l1], row, sign);
     }
 
     /// 整数アキュムレータから後段を計算し、先手視点の評価値を返す。
@@ -1051,6 +1049,69 @@ impl QuantTail {
         }
         let sum = dot_i8_i16_fast(&self.w4, &h2);
         self.b4 + sum as f32 * self.out_scale
+    }
+}
+
+/// アキュムレータの1行分へ重み行を加える（sign=-1で引く）。
+///
+/// 整数の加減算だけなので、ベクトル化しても結果はビット単位で
+/// 一致する。sign が ±1 以外の場合はスカラ経路で処理する
+/// （呼び出し側は ±1 しか渡さない）。
+fn acc_add_row_q(dst: &mut [i32], row: &[i32], sign: i32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if (sign == 1 || sign == -1) && avx2_available() {
+            unsafe { acc_add_row_q_avx2(dst, row, sign) };
+            return;
+        }
+    }
+    acc_add_row_q_scalar(dst, row, sign);
+}
+
+/// アキュムレータの1行分へ重み行を加える（スカラ経路）。
+fn acc_add_row_q_scalar(dst: &mut [i32], row: &[i32], sign: i32) {
+    for (d, &v) in dst.iter_mut().zip(row.iter()) {
+        *d += sign * v;
+    }
+}
+
+/// アキュムレータの1行分へ重み行を加える（AVX2 経路）。
+///
+/// 8要素ずつ加減算し、余りはスカラで処理する。
+///
+/// # Safety
+/// 呼び出し側は AVX2 が使えることを実行時検出で確認し、
+/// sign が ±1 であること、row の長さが dst 以上であること。
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn acc_add_row_q_avx2(dst: &mut [i32], row: &[i32], sign: i32) {
+    use std::arch::x86_64::*;
+    let n = dst.len();
+    let mut k = 0;
+    if sign == 1 {
+        while k + 8 <= n {
+            let d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+            let v = _mm256_loadu_si256(row.as_ptr().add(k) as *const __m256i);
+            _mm256_storeu_si256(
+                dst.as_mut_ptr().add(k) as *mut __m256i,
+                _mm256_add_epi32(d, v),
+            );
+            k += 8;
+        }
+    } else {
+        while k + 8 <= n {
+            let d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+            let v = _mm256_loadu_si256(row.as_ptr().add(k) as *const __m256i);
+            _mm256_storeu_si256(
+                dst.as_mut_ptr().add(k) as *mut __m256i,
+                _mm256_sub_epi32(d, v),
+            );
+            k += 8;
+        }
+    }
+    while k < n {
+        dst[k] += sign * row[k];
+        k += 1;
     }
 }
 
@@ -1608,6 +1669,39 @@ mod tests {
                 tail.forward_aq_scalar(&clamped),
                 "l1={l1}"
             );
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn acc行更新のavx2経路はスカラ経路と完全一致する() {
+        // why: アキュムレータの差分更新は探索の全ノードで走る。
+        // AVX2 経路がスカラ経路と1要素でもずれれば、評価が静かに
+        // 壊れて対局結果だけが変わる。整数加減算は順序によらず
+        // 正確なため、両経路はビット単位で一致しなければならず、
+        // 幅64〜512・両半分・両符号で直接比較して固定する。
+        if !avx2_available() {
+            return;
+        }
+        for l1 in [64usize, 128, 256, 512] {
+            let net = InferenceNet::from_network(&Network::new_with_l1(11, l1));
+            let mut rng = Rng::new(77);
+            for f in [0usize, 1, INPUT_HALF - 1, INPUT_HALF, INPUT_DIM - 1] {
+                for sign in [1, -1] {
+                    let base: Vec<i32> = (0..l1 * 2)
+                        .map(|_| (rng.next_u64() % 2000) as i32 - 1000)
+                        .collect();
+                    let mut fast = base.clone();
+                    net.acc_add_q(&mut fast, f, sign);
+                    let mut slow = base;
+                    let row = &net.w1_q[f * l1..(f + 1) * l1];
+                    let half = if f < INPUT_HALF { 0 } else { l1 };
+                    for (d, &v) in slow[half..half + l1].iter_mut().zip(row.iter()) {
+                        *d += sign * v;
+                    }
+                    assert_eq!(fast, slow, "l1={l1} f={f} sign={sign}");
+                }
+            }
         }
     }
 
