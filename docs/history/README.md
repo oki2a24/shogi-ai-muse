@@ -35,7 +35,8 @@
 | [ADR-0013](decisions/0013-keep-lishogi-bot-engine-until-anchor-ends.md) | 2026-12-05 | accepted | lishogi, measurement, policy | Lishogi ボットのエンジンは錨測定の終了まで現状（重みなし・実質 Lv5 相当）に固定する。Lv6 採用（EXP-0020）を受けても測定対象を途中で変えない |
 | [ADR-0014](decisions/0014-adopted-weights-in-repo.md) | 2026-12-05 | accepted | difficulty, nnue, distribution, policy | 採用されたNNUE重みは段階別ファイル名（weights/nnue_weights_lv<N>.json）でリポジトリに置く。段階定義が評価器と重みファイル名を持ち、旧汎用名 nnue_weights.json は廃止 |
 | [ADR-0015](decisions/0015-close-nnue-retry-framework.md) | 2026-12-05 | accepted | nnue, policy | NNUE 再挑戦の入口条件枠組み（ADR-0010）を閉じる。NNUE が Lv6 として採用され役目を終えたため。以後の NNUE 改善は通常の強さラウンドとして扱う |
-| [ADR-0016](decisions/0016-adoption-testing-with-sprt.md) | 2026-12-07 | accepted | evaluation, matches, sprt | 採用判定の運用形をペア序盤＋SPRT に改める（H0: 0／H1: +35、α=β=0.05、上限1,000局）。ADR-0003 の原則は継承し、運用形のみ supersede。手順の正は docs/adoption-procedure.md |
+| [ADR-0016](decisions/0016-adoption-testing-with-sprt.md) | 2026-12-07 | superseded by ADR-0017 | evaluation, matches, sprt | 採用判定の運用形をペア序盤＋SPRT に改める（H0: 0／H1: +35、α=β=0.05、上限1,000局）。ADR-0003 の原則は継承し、運用形のみ supersede。手順の正は docs/adoption-procedure.md |
+| [ADR-0017](decisions/0017-tiered-adoption-testing.md) | 2026-12-10 | accepted | evaluation, matches, sprt | 採用判定を変更の種類で3段に分ける：大きい試みは従来基準（H1: +35）、小さい改良は固定ノード一次判定（H1: +15）＋300ms非劣性確認、ビット一致最適化は等価性＋速度実測。α=β=0.05 は全段維持（証拠ではなく感度の改訂）。小さい採用3件ごとに厳しい基準で再検証 |
 
 ## 実験（experiments、却下を含む）
 

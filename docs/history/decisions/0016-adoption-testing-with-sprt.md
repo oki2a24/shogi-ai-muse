@@ -1,7 +1,7 @@
 ---
 id: ADR-0016
 type: decision
-status: accepted
+status: superseded
 date: 2026-12-07
 tags: [evaluation, matches, sprt]
 keywords: [SPRT, 逐次確率比検定, ペア序盤, 序盤局面集, paired openings, sequential testing]
@@ -9,7 +9,7 @@ components: [tools/match_sprt.py, tools/sprt.py, tools/match_usi.py, docs/adopti
 confidence: high
 deciders: [oki2a24, Muse]
 supersedes: ADR-0003
-superseded_by: null
+superseded_by: ADR-0017
 related: [EXP-0030, EXP-0031, EXP-0032, LES-0005]
 revisit_when: "SPRT の結論がラダー等の独立した測定と繰り返し矛盾するとき、または引き分け率が大きく変わったとき"
 ---
