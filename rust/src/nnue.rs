@@ -701,17 +701,18 @@ impl InferenceNet {
     pub fn refresh_half_q(&self, board: &Board, perspective: i8) -> Vec<i32> {
         let l1 = self.l1;
         let mut half = vec![0i32; l1];
-        for j in 0..l1 {
-            half[j] = self.b1_q[if perspective == SENTE { j } else { l1 + j }];
-        }
+        let b1_offset = if perspective == SENTE { 0 } else { l1 };
+        half.copy_from_slice(&self.b1_q[b1_offset..b1_offset + l1]);
+        // 特徴を集めてから1パスで適用する。行ごとに半分全体を
+        // 読み書きする形だと、幅に比例する費用が特徴数だけ
+        // 繰り返されるためである。加算順序は結果に影響しない。
+        let mut updates: Vec<(usize, i32)> = Vec::with_capacity(48);
         let king_sq = board.king_square(perspective);
         for (sq, &piece) in board.squares.iter().enumerate() {
             if piece == 0 || piece.abs() == KING {
                 continue;
             }
-            let f = piece_feature(perspective, king_sq, sq, piece);
-            let row = &self.w1_q[f * l1..(f + 1) * l1];
-            acc_add_row_q(&mut half, row, 1);
+            updates.push((piece_feature(perspective, king_sq, sq, piece), 1));
         }
         for (is_enemy, color) in [(false, perspective), (true, -perspective)] {
             let hand = &board.hands[if color == SENTE { 0 } else { 1 }];
@@ -720,11 +721,10 @@ impl InferenceNet {
                 if count == 0 {
                     continue;
                 }
-                let f = hand_feature(perspective, is_enemy, i, count);
-                let row = &self.w1_q[f * l1..(f + 1) * l1];
-                acc_add_row_q(&mut half, row, 1);
+                updates.push((hand_feature(perspective, is_enemy, i, count), 1));
             }
         }
+        acc_apply_rows_q(&self.w1_q, l1, &mut half, &updates);
         half
     }
 
