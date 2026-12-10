@@ -57,5 +57,54 @@ class TestOpeningsAndState(unittest.TestCase):
         self.assertEqual(next_index, 3)
 
 
+class TestResolveParams(unittest.TestCase):
+    """判定パラメータの解決（ADR-0017 の3段判定プリセット）。"""
+
+    def test_no_preset_keeps_legacy_defaults(self):
+        # why: プリセット未指定時は従来の既定値（大きい試みの
+        # 本判定条件）と一致し、既存の運用が変わらないこと
+        got = match_sprt.resolve_params(
+            preset=None, movetime=None, elo0=None, elo1=None,
+            max_games=None)
+        self.assertEqual(got, {"movetime": "300", "elo0": 0.0,
+                               "elo1": 35.0, "max_games": 1000})
+
+    def test_small_primary_preset(self):
+        # why: 小さい改良の一次判定は固定60kノード・H1=+15・
+        # 上限3,000局（ADR-0017）。手入力の取り違えを防ぐ
+        got = match_sprt.resolve_params(
+            preset="small-primary", movetime=None, elo0=None,
+            elo1=None, max_games=None)
+        self.assertEqual(got, {"movetime": "n60000", "elo0": 0.0,
+                               "elo1": 15.0, "max_games": 3000})
+
+    def test_small_secondary_preset(self):
+        # why: 小さい改良の二次判定は300msの非劣性確認
+        # （H0: -35 / H1: 0、上限600局。ADR-0017）
+        got = match_sprt.resolve_params(
+            preset="small-secondary", movetime=None, elo0=None,
+            elo1=None, max_games=None)
+        self.assertEqual(got, {"movetime": "300", "elo0": -35.0,
+                               "elo1": 0.0, "max_games": 600})
+
+    def test_explicit_flag_overrides_preset(self):
+        # why: 実験記録に明記したうえでのパラメータ変更
+        # （adoption-procedure.md の規則）を可能に保つため、
+        # 明示指定はプリセットより優先される
+        got = match_sprt.resolve_params(
+            preset="small-primary", movetime=None, elo0=None,
+            elo1=20.0, max_games=None)
+        self.assertEqual(got["elo1"], 20.0)
+        self.assertEqual(got["movetime"], "n60000")
+
+    def test_unknown_preset_is_rejected(self):
+        # why: 未知のプリセット名を黙って既定値に倒すと、
+        # 意図しない条件で判定が走るため、明示的に失敗させる
+        with self.assertRaises(ValueError):
+            match_sprt.resolve_params(
+                preset="unknown", movetime=None, elo0=None,
+                elo1=None, max_games=None)
+
+
 if __name__ == "__main__":
     unittest.main()

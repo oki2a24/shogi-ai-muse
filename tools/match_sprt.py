@@ -3,9 +3,15 @@
 使い方:
     python3 tools/match_sprt.py "<エンジンAのコマンド>" "<エンジンBのコマンド>" \
         [Aの表示名] [Bの表示名] --state <状態ファイル.jsonl> \
+        [--preset large|small-primary|small-secondary] \
         [--movetime 300] [--elo0 0] [--elo1 35] \
         [--alpha 0.05] [--beta 0.05] [--max-games 1000] \
         [--openings tools/sprt_openings.txt] [--info-log <パス>]
+
+--preset は ADR-0017 の判定区分（大きい試み／小さい改良の
+一次・二次）に対応する条件一式で、個別フラグの明示指定が
+プリセットより優先される。プリセット未指定時の既定値は
+従来どおり大きい試みの本判定条件である。
 
 局面集の各局面を、A 先手・A 後手の2局セット（ペア）で指す。
 序盤が同じで先後だけが入れ替わるため、序盤の偏りと先手有利が
@@ -26,6 +32,35 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import match_usi
 import sprt as sprt_module
+
+# ADR-0017 の判定区分に対応する条件一式。数値の根拠は
+# docs/adoption-procedure.md と ADR-0017 を参照。
+PRESETS = {
+    "large": {"movetime": "300", "elo0": 0.0, "elo1": 35.0,
+              "max_games": 1000},
+    "small-primary": {"movetime": "n60000", "elo0": 0.0,
+                      "elo1": 15.0, "max_games": 3000},
+    "small-secondary": {"movetime": "300", "elo0": -35.0,
+                        "elo1": 0.0, "max_games": 600},
+}
+# プリセット未指定時の既定値。従来の大きい試みの本判定条件。
+DEFAULT_PARAMS = PRESETS["large"]
+
+
+def resolve_params(preset, movetime, elo0, elo1, max_games):
+    """判定パラメータを解決する。明示指定 > プリセット > 既定値。
+
+    引数の None は「未指定」を表す。未知のプリセット名は
+    ValueError（意図しない条件で判定を走らせないため）。
+    """
+    if preset is not None and preset not in PRESETS:
+        raise ValueError(f"未知のプリセット: {preset!r}")
+    base = PRESETS[preset] if preset is not None else DEFAULT_PARAMS
+    explicit = {"movetime": movetime, "elo0": elo0, "elo1": elo1,
+                "max_games": max_games}
+    return {key: (explicit[key] if explicit[key] is not None
+                  else base[key])
+            for key in base}
 
 
 def game_assignment(game_index, num_openings):
@@ -76,13 +111,16 @@ def main():
     parser.add_argument("cmd_b")
     parser.add_argument("name_a", nargs="?", default="A")
     parser.add_argument("name_b", nargs="?", default="B")
-    parser.add_argument("--movetime", default="300",
+    parser.add_argument(
+        "--preset", choices=sorted(PRESETS), default=None,
+        help="ADR-0017 の判定区分（条件一式）。個別フラグが優先")
+    parser.add_argument("--movetime", default=None,
                         help="1手のミリ秒、または固定ノード数 'n<数値>'")
-    parser.add_argument("--elo0", type=float, default=0.0)
-    parser.add_argument("--elo1", type=float, default=35.0)
+    parser.add_argument("--elo0", type=float, default=None)
+    parser.add_argument("--elo1", type=float, default=None)
     parser.add_argument("--alpha", type=float, default=0.05)
     parser.add_argument("--beta", type=float, default=0.05)
-    parser.add_argument("--max-games", type=int, default=1000)
+    parser.add_argument("--max-games", type=int, default=None)
     parser.add_argument(
         "--openings",
         default=os.path.join(os.path.dirname(__file__), "sprt_openings.txt"))
@@ -90,7 +128,9 @@ def main():
     parser.add_argument("--info-log", default=None)
     args = parser.parse_args()
 
-    movetime = args.movetime
+    params = resolve_params(args.preset, args.movetime, args.elo0,
+                            args.elo1, args.max_games)
+    movetime = params["movetime"]
     if not movetime.startswith("n"):
         movetime = int(movetime)
 
@@ -98,15 +138,16 @@ def main():
     if not openings:
         raise SystemExit(f"局面集が空です: {args.openings}")
     lines = read_state(args.state)
-    s, next_index = restore(lines, args.elo0, args.elo1,
+    s, next_index = restore(lines, params["elo0"], params["elo1"],
                             args.alpha, args.beta)
     if lines:
         print(f"resume: {len(lines)} games restored, "
               f"llr={s.llr():.3f}", flush=True)
-    print(f"SPRT elo0={args.elo0} elo1={args.elo1} "
+    print(f"SPRT preset={args.preset} movetime={params['movetime']} "
+          f"elo0={params['elo0']} elo1={params['elo1']} "
           f"alpha={args.alpha} beta={args.beta} "
           f"bounds=({s.lower:.3f}, {s.upper:.3f}) "
-          f"max_games={args.max_games}", flush=True)
+          f"max_games={params['max_games']}", flush=True)
 
     engine_a = match_usi.Engine(args.cmd_a)
     engine_b = match_usi.Engine(args.cmd_b)
@@ -115,7 +156,7 @@ def main():
                  if args.info_log else None)
     try:
         g = next_index
-        while s.status() is None and g < args.max_games:
+        while s.status() is None and g < params["max_games"]:
             opening_idx, a_is_sente = game_assignment(g, len(openings))
             records = []
             winner, plies = match_usi.play_game(
