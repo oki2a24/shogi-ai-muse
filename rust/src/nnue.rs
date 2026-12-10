@@ -711,9 +711,7 @@ impl InferenceNet {
             }
             let f = piece_feature(perspective, king_sq, sq, piece);
             let row = &self.w1_q[f * l1..(f + 1) * l1];
-            for j in 0..l1 {
-                half[j] += row[j];
-            }
+            acc_add_row_q(&mut half, row, 1);
         }
         for (is_enemy, color) in [(false, perspective), (true, -perspective)] {
             let hand = &board.hands[if color == SENTE { 0 } else { 1 }];
@@ -724,9 +722,7 @@ impl InferenceNet {
                 }
                 let f = hand_feature(perspective, is_enemy, i, count);
                 let row = &self.w1_q[f * l1..(f + 1) * l1];
-                for j in 0..l1 {
-                    half[j] += row[j];
-                }
+                acc_add_row_q(&mut half, row, 1);
             }
         }
         half
@@ -1669,6 +1665,29 @@ mod tests {
                 tail.forward_aq_scalar(&clamped),
                 "l1={l1}"
             );
+        }
+    }
+
+    #[test]
+    fn refresh_half_qは全計算の半分と完全一致する() {
+        // why: 玉が動いた視点のアキュムレータ再計算（refresh）は
+        // 探索の差分更新の一部であり、全計算の該当半分とビット
+        // 単位で一致しなければ、玉の手の後だけ評価がずれる。
+        // 内部の行加算を高速経路へ替える際の保証として、両視点・
+        // 持ち駒のある局面で直接固定する。
+        let net = InferenceNet::from_network(&Network::new_with_l1(3, 128));
+        for sfen in [
+            STARTPOS_SFEN,
+            "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28",
+            "8k/9/9/3K5/9/9/9/9/9 b G2S2LP2p 1",
+        ] {
+            let board = Board::from_sfen(sfen);
+            let full = net.accumulate_q(&board);
+            let l1 = net.l1();
+            for (perspective, offset) in [(SENTE, 0), (-SENTE, l1)] {
+                let half = net.refresh_half_q(&board, perspective);
+                assert_eq!(half, full[offset..offset + l1], "{sfen} {perspective}");
+            }
         }
     }
 
