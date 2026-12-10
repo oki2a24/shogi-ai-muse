@@ -425,7 +425,11 @@ impl Searcher {
             board.squares[from as usize]
         };
         let king_move = mover.abs() == KING;
-        for perspective in [SENTE, -SENTE] {
+        // 両視点の更新列を先に集め、使う重み行を先読みしてから
+        // まとめて適用する（適用中のメモリ待ちを隠すため）。
+        let mut updates_buf = [[(0usize, 0i32); 5]; 2];
+        let mut updates_len = [0usize; 2];
+        for (pi, perspective) in [SENTE, -SENTE].into_iter().enumerate() {
             if king_move && perspective == color {
                 continue;
             }
@@ -433,7 +437,7 @@ impl Searcher {
             // この視点の半分への更新を集め、1パスでまとめて適用
             // する（最大で移動元・取った駒・持ち駒増減2件・
             // 移動先の5件）。
-            let mut updates = [(0usize, 0i32); 5];
+            let updates = &mut updates_buf[pi];
             let mut n_updates = 0;
             if !is_drop && !king_move {
                 let f = piece_feature(perspective, king_sq, from as usize, mover);
@@ -490,8 +494,18 @@ impl Searcher {
                 updates[n_updates] = (f, 1);
                 n_updates += 1;
             }
+            updates_len[pi] = n_updates;
+        }
+        for (pi, updates) in updates_buf.iter().enumerate() {
+            net.prefetch_acc_rows(&updates[..updates_len[pi]]);
+        }
+        for (pi, perspective) in [SENTE, -SENTE].into_iter().enumerate() {
+            let n_updates = updates_len[pi];
+            if n_updates == 0 {
+                continue;
+            }
             let offset = if perspective == SENTE { 0 } else { net.l1() };
-            net.acc_apply_q(&mut acc, offset, &updates[..n_updates]);
+            net.acc_apply_q(&mut acc, offset, &updates_buf[pi][..n_updates]);
         }
         board.make_move(m);
         if king_move {

@@ -756,6 +756,33 @@ impl InferenceNet {
         );
     }
 
+    /// 指定した特徴行をキャッシュへ先読みする。
+    ///
+    /// 探索の差分更新では、重み行は大きな表からランダムに
+    /// 引かれるため、適用時にメモリ待ちになりやすい。更新列が
+    /// 確定した時点で先読みしておくと待ちを隠せる。ヒント命令
+    /// のみで、計算結果には影響しない。
+    pub fn prefetch_acc_rows(&self, updates: &[(usize, i32)]) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            let l1 = self.l1;
+            for &(f, _) in updates {
+                let row = self.w1_q.as_ptr().wrapping_add(f * l1);
+                // Safety: 先読みはヒント命令であり、アドレスの
+                // 有効性によらずメモリ安全性へ影響しない。
+                unsafe {
+                    _mm_prefetch::<_MM_HINT_T0>(row as *const i8);
+                    _mm_prefetch::<_MM_HINT_T0>(row.wrapping_add(l1 / 2) as *const i8);
+                }
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = updates;
+        }
+    }
+
     /// 整数アキュムレータから後段を計算し、先手視点の評価値を返す。
     ///
     /// 量子化した尾部が有効なら、入口の変換は i16 へのクランプ
