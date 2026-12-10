@@ -558,9 +558,14 @@ pub struct InferenceNet {
     b3: [f32; HIDDEN],
     w4: [f32; HIDDEN],
     b4: f32,
-    /// 第1層の重みを量子化したもの（Q_ACC_SCALE 倍して丸めた
-    /// i32）。整数アキュムレータ（accumulate_q 系）が使う。
-    w1_q: Vec<i32>,
+    /// 第1層の重みを量子化したもの（Q_ACC_SCALE 倍して丸め、
+    /// i16 へ飽和クランプしたもの）。整数アキュムレータ
+    /// （accumulate_q 系）が使う。採用済み重みの量子化値は
+    /// 最大でも約 4,363（Lv7）で i16 範囲に十分収まるため、
+    /// 格納幅を i32 から半分にして重み表へのランダムアクセス
+    /// のメモリ交通量を減らす（EXP-0040）。アキュムレータ
+    /// 自体は i32 のままで、演算結果は従来とビット一致する。
+    w1_q: Vec<i16>,
     /// 第1層のバイアスを量子化したもの。
     b1_q: Vec<i32>,
     /// 量子化した尾部（有効化した場合のみ）。forward_acc が
@@ -599,10 +604,7 @@ impl InferenceNet {
         }
         let w1 = cast_flat(&net.w1);
         let b1 = cast_vec(&net.b1);
-        let w1_q = w1
-            .iter()
-            .map(|v| (v * Q_ACC_SCALE).round() as i32)
-            .collect();
+        let w1_q = w1.iter().map(|v| quantize_w1_to_i16(*v)).collect();
         let b1_q = b1
             .iter()
             .map(|v| (v * Q_ACC_SCALE).round() as i32)
@@ -1097,12 +1099,22 @@ impl QuantTail {
     }
 }
 
+/// 第1層の重み1要素を量子化して i16 へ格納する。
+///
+/// Q_ACC_SCALE 倍して丸める従来の量子化に、i16 範囲への飽和
+/// クランプを加えたもの。範囲内では従来の i32 量子化と完全に
+/// 同じ値になり、範囲外の重みでも巻き戻らず飽和する。
+fn quantize_w1_to_i16(v: f32) -> i16 {
+    (v * Q_ACC_SCALE).round().clamp(-32768.0, 32767.0) as i16
+}
+
 /// アキュムレータの1行分へ重み行を加える（sign=-1で引く）。
 ///
-/// 整数の加減算だけなので、ベクトル化しても結果はビット単位で
+/// 重み行は i16 格納で、加算時に i32 へ符号拡張する。整数の
+/// 加減算だけなので、ベクトル化しても結果はビット単位で
 /// 一致する。sign が ±1 以外の場合はスカラ経路で処理する
 /// （呼び出し側は ±1 しか渡さない）。
-fn acc_add_row_q(dst: &mut [i32], row: &[i32], sign: i32) {
+fn acc_add_row_q(dst: &mut [i32], row: &[i16], sign: i32) {
     #[cfg(target_arch = "x86_64")]
     {
         if (sign == 1 || sign == -1) && avx2_available() {
@@ -1114,48 +1126,55 @@ fn acc_add_row_q(dst: &mut [i32], row: &[i32], sign: i32) {
 }
 
 /// アキュムレータの1行分へ重み行を加える（スカラ経路）。
-fn acc_add_row_q_scalar(dst: &mut [i32], row: &[i32], sign: i32) {
+fn acc_add_row_q_scalar(dst: &mut [i32], row: &[i16], sign: i32) {
     for (d, &v) in dst.iter_mut().zip(row.iter()) {
-        *d += sign * v;
+        *d += sign * v as i32;
     }
 }
 
 /// アキュムレータの1行分へ重み行を加える（AVX2 経路）。
 ///
-/// 8要素ずつ加減算し、余りはスカラで処理する。
+/// i16 行を16要素ずつ読み、pmovsxwd で i32 へ符号拡張して
+/// 加減算する。余りは8要素単位＋スカラで処理する。
 ///
 /// # Safety
 /// 呼び出し側は AVX2 が使えることを実行時検出で確認し、
 /// sign が ±1 であること、row の長さが dst 以上であること。
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn acc_add_row_q_avx2(dst: &mut [i32], row: &[i32], sign: i32) {
+unsafe fn acc_add_row_q_avx2(dst: &mut [i32], row: &[i16], sign: i32) {
     use std::arch::x86_64::*;
     let n = dst.len();
     let mut k = 0;
-    if sign == 1 {
-        while k + 8 <= n {
-            let d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
-            let v = _mm256_loadu_si256(row.as_ptr().add(k) as *const __m256i);
-            _mm256_storeu_si256(
-                dst.as_mut_ptr().add(k) as *mut __m256i,
-                _mm256_add_epi32(d, v),
-            );
-            k += 8;
-        }
-    } else {
-        while k + 8 <= n {
-            let d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
-            let v = _mm256_loadu_si256(row.as_ptr().add(k) as *const __m256i);
-            _mm256_storeu_si256(
-                dst.as_mut_ptr().add(k) as *mut __m256i,
-                _mm256_sub_epi32(d, v),
-            );
-            k += 8;
-        }
+    while k + 16 <= n {
+        let v = _mm256_loadu_si256(row.as_ptr().add(k) as *const __m256i);
+        let lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(v));
+        let hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(v, 1));
+        let d0 = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+        let d1 = _mm256_loadu_si256(dst.as_ptr().add(k + 8) as *const __m256i);
+        let (r0, r1) = if sign == 1 {
+            (_mm256_add_epi32(d0, lo), _mm256_add_epi32(d1, hi))
+        } else {
+            (_mm256_sub_epi32(d0, lo), _mm256_sub_epi32(d1, hi))
+        };
+        _mm256_storeu_si256(dst.as_mut_ptr().add(k) as *mut __m256i, r0);
+        _mm256_storeu_si256(dst.as_mut_ptr().add(k + 8) as *mut __m256i, r1);
+        k += 16;
+    }
+    if k + 8 <= n {
+        let v = _mm_loadu_si128(row.as_ptr().add(k) as *const __m128i);
+        let w = _mm256_cvtepi16_epi32(v);
+        let d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+        let r = if sign == 1 {
+            _mm256_add_epi32(d, w)
+        } else {
+            _mm256_sub_epi32(d, w)
+        };
+        _mm256_storeu_si256(dst.as_mut_ptr().add(k) as *mut __m256i, r);
+        k += 8;
     }
     while k < n {
-        dst[k] += sign * row[k];
+        dst[k] += sign * row[k] as i32;
         k += 1;
     }
 }
@@ -1166,7 +1185,7 @@ unsafe fn acc_add_row_q_avx2(dst: &mut [i32], row: &[i32], sign: i32) {
 /// のみで、部分和は全項の絶対値和以下に収まるため、行ごとの
 /// 逐次適用とビット単位で一致する。符号が ±1 以外の更新を
 /// 含む場合はスカラ経路で処理する。
-fn acc_apply_rows_q(w1_q: &[i32], l1: usize, dst: &mut [i32], updates: &[(usize, i32)]) {
+fn acc_apply_rows_q(w1_q: &[i16], l1: usize, dst: &mut [i32], updates: &[(usize, i32)]) {
     #[cfg(target_arch = "x86_64")]
     {
         if avx2_available() && updates.iter().all(|&(_, s)| s == 1 || s == -1) {
@@ -1177,7 +1196,7 @@ fn acc_apply_rows_q(w1_q: &[i32], l1: usize, dst: &mut [i32], updates: &[(usize,
     for (j, d) in dst.iter_mut().enumerate() {
         let mut delta = 0i32;
         for &(f, sign) in updates {
-            delta += sign * w1_q[f * l1 + j];
+            delta += sign * w1_q[f * l1 + j] as i32;
         }
         *d += delta;
     }
@@ -1185,8 +1204,9 @@ fn acc_apply_rows_q(w1_q: &[i32], l1: usize, dst: &mut [i32], updates: &[(usize,
 
 /// 複数の重み行の加減を1パスで適用する（AVX2 経路）。
 ///
-/// 8要素ずつ、アキュムレータをレジスタに保持したまま全更新行
-/// を加減して書き戻す。余りはスカラで処理する。
+/// i16 行を16要素ずつ符号拡張し、アキュムレータをレジスタに
+/// 保持したまま全更新行を加減して書き戻す。余りは8要素単位
+/// ＋スカラで処理する。
 ///
 /// # Safety
 /// 呼び出し側は AVX2 が使えることを実行時検出で確認し、
@@ -1194,21 +1214,41 @@ fn acc_apply_rows_q(w1_q: &[i32], l1: usize, dst: &mut [i32], updates: &[(usize,
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn acc_apply_rows_q_avx2(
-    w1_q: &[i32],
+    w1_q: &[i16],
     l1: usize,
     dst: &mut [i32],
     updates: &[(usize, i32)],
 ) {
     use std::arch::x86_64::*;
     let mut k = 0;
-    while k + 8 <= l1 {
-        let mut d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+    while k + 16 <= l1 {
+        let mut d0 = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+        let mut d1 = _mm256_loadu_si256(dst.as_ptr().add(k + 8) as *const __m256i);
         for &(f, sign) in updates {
             let v = _mm256_loadu_si256(w1_q.as_ptr().add(f * l1 + k) as *const __m256i);
-            d = if sign == 1 {
-                _mm256_add_epi32(d, v)
+            let lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(v));
+            let hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(v, 1));
+            if sign == 1 {
+                d0 = _mm256_add_epi32(d0, lo);
+                d1 = _mm256_add_epi32(d1, hi);
             } else {
-                _mm256_sub_epi32(d, v)
+                d0 = _mm256_sub_epi32(d0, lo);
+                d1 = _mm256_sub_epi32(d1, hi);
+            }
+        }
+        _mm256_storeu_si256(dst.as_mut_ptr().add(k) as *mut __m256i, d0);
+        _mm256_storeu_si256(dst.as_mut_ptr().add(k + 8) as *mut __m256i, d1);
+        k += 16;
+    }
+    if k + 8 <= l1 {
+        let mut d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+        for &(f, sign) in updates {
+            let v = _mm_loadu_si128(w1_q.as_ptr().add(f * l1 + k) as *const __m128i);
+            let w = _mm256_cvtepi16_epi32(v);
+            d = if sign == 1 {
+                _mm256_add_epi32(d, w)
+            } else {
+                _mm256_sub_epi32(d, w)
             };
         }
         _mm256_storeu_si256(dst.as_mut_ptr().add(k) as *mut __m256i, d);
@@ -1217,7 +1257,7 @@ unsafe fn acc_apply_rows_q_avx2(
     while k < l1 {
         let mut delta = 0i32;
         for &(f, sign) in updates {
-            delta += sign * w1_q[f * l1 + k];
+            delta += sign * w1_q[f * l1 + k] as i32;
         }
         dst[k] += delta;
         k += 1;
@@ -1831,16 +1871,40 @@ mod tests {
         for len in [1usize, 7, 8, 9, 63, 64, 100] {
             for sign in [1, -1, 2, -3, 0] {
                 let dst0: Vec<i32> = (0..len).map(|j| j as i32 * 3 - 50).collect();
-                let row: Vec<i32> = (0..len).map(|j| 100 - j as i32 * 7).collect();
+                let row: Vec<i16> = (0..len).map(|j| (100 - j as i32 * 7) as i16).collect();
                 let mut got = dst0.clone();
                 acc_add_row_q_scalar(&mut got, &row, sign);
                 let want: Vec<i32> = dst0
                     .iter()
                     .zip(row.iter())
-                    .map(|(&d, &v)| d + sign * v)
+                    .map(|(&d, &v)| d + sign * v as i32)
                     .collect();
                 assert_eq!(got, want, "len={len} sign={sign}");
             }
+        }
+    }
+
+    #[test]
+    fn w1量子化はi16へ飽和クランプ付きで丸める() {
+        // why: w1_q を i16 格納に替える際、量子化値が i16 範囲を
+        // 超える重みで静かに巻き戻る（wrap）のが最悪の壊れ方。
+        // 採用済み重みは最大でも約4,363/32,767 と余裕があるが、
+        // 範囲外は飽和クランプになることを固定し、範囲内では
+        // 従来の i32 量子化と完全に同じ値になることを保証する。
+        assert_eq!(quantize_w1_to_i16(0.0), 0);
+        assert_eq!(quantize_w1_to_i16(1.0), 1024);
+        assert_eq!(quantize_w1_to_i16(-1.5), -1536);
+        assert_eq!(quantize_w1_to_i16(31.999), 32767);
+        assert_eq!(quantize_w1_to_i16(100.0), 32767);
+        assert_eq!(quantize_w1_to_i16(-100.0), -32768);
+        // 範囲内のランダム値では従来式 round(v*1024) と一致する
+        let mut rng = Rng::new(5);
+        for _ in 0..1000 {
+            let v = ((rng.next_u64() % 8000) as f32 - 4000.0) / 1024.0;
+            assert_eq!(
+                quantize_w1_to_i16(v) as i32,
+                (v * Q_ACC_SCALE).round() as i32
+            );
         }
     }
 
@@ -1941,7 +2005,7 @@ mod tests {
                     let row = &net.w1_q[f * l1..(f + 1) * l1];
                     let half = if f < INPUT_HALF { 0 } else { l1 };
                     for (d, &v) in slow[half..half + l1].iter_mut().zip(row.iter()) {
-                        *d += sign * v;
+                        *d += sign * v as i32;
                     }
                     assert_eq!(fast, slow, "l1={l1} f={f} sign={sign}");
                 }
