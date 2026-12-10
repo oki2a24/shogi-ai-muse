@@ -1237,6 +1237,11 @@ fn clamp_i32_to_i16(src: &[i32], dst: &mut [i16]) {
             return;
         }
     }
+    clamp_i32_to_i16_scalar(src, dst);
+}
+
+/// i32 列を i16 の範囲へ飽和クランプして変換する（スカラ経路）。
+fn clamp_i32_to_i16_scalar(src: &[i32], dst: &mut [i16]) {
     for (d, &v) in dst.iter_mut().zip(src.iter()) {
         *d = v.clamp(-32768, 32767) as i16;
     }
@@ -1818,13 +1823,84 @@ mod tests {
     }
 
     #[test]
+    fn acc_add_row_q_scalarは手計算と一致する() {
+        // why: AVX2 機では通常経路が AVX2 側へ流れるため、スカラ
+        // フォールバックは直接呼ばないと検証できない。AVX2 の
+        // 無い環境ではこちらが本経路になるため、端数を含む長さと
+        // 任意の符号で手計算と一致することを固定する。
+        for len in [1usize, 7, 8, 9, 63, 64, 100] {
+            for sign in [1, -1, 2, -3, 0] {
+                let dst0: Vec<i32> = (0..len).map(|j| j as i32 * 3 - 50).collect();
+                let row: Vec<i32> = (0..len).map(|j| 100 - j as i32 * 7).collect();
+                let mut got = dst0.clone();
+                acc_add_row_q_scalar(&mut got, &row, sign);
+                let want: Vec<i32> = dst0
+                    .iter()
+                    .zip(row.iter())
+                    .map(|(&d, &v)| d + sign * v)
+                    .collect();
+                assert_eq!(got, want, "len={len} sign={sign}");
+            }
+        }
+    }
+
+    #[test]
+    fn clamp_i32_to_i16_scalarは飽和込みで手計算と一致する() {
+        // why: AVX2 機では変換の通常経路が飽和パック側へ流れる
+        // ため、スカラ経路は直接呼ばないと検証できない。範囲外の
+        // 値・境界値でクランプの定義どおりになることを固定する。
+        let src = [
+            0, 1, -1, 32767, -32768, 32768, -32769, 100_000, -100_000, 12345, -23456,
+        ];
+        let mut dst = [0i16; 11];
+        clamp_i32_to_i16_scalar(&src, &mut dst);
+        let want: Vec<i16> = src.iter().map(|&v| v.clamp(-32768, 32767) as i16).collect();
+        assert_eq!(dst.as_slice(), want.as_slice());
+    }
+
+    #[test]
+    fn acc_apply_qはpm1以外の符号でも逐次適用と完全一致する() {
+        // why: ±1 以外の符号を含む更新列は acc_apply_rows_q の
+        // スカラ経路へ流れる。AVX2 機の通常テストでは踏まれない
+        // ため、符号 2・-3・0 を混ぜた更新列で逐次適用との一致
+        // を固定し、スカラ経路の本体を検証する。
+        let l1 = 128usize;
+        let net = InferenceNet::from_network(&Network::new_with_l1(17, l1));
+        let mut rng = Rng::new(7);
+        for trial in 0..12 {
+            let signs = [2, -3, 0, 1, -1];
+            let n = 1 + rng.below(5);
+            let updates: Vec<(usize, i32)> = (0..n)
+                .map(|i| (rng.below(INPUT_HALF), signs[(trial + i) % signs.len()]))
+                .collect();
+            let start: Vec<i32> = (0..l1 * 2)
+                .map(|_| (rng.next_u64() % 4000) as i32 - 2000)
+                .collect();
+            let mut fused = start.clone();
+            net.acc_apply_q(&mut fused, 0, &updates);
+            let mut seq = start;
+            for &(f, sign) in &updates {
+                net.acc_add_q(&mut seq, f, sign);
+            }
+            assert_eq!(fused, seq, "trial={trial}");
+        }
+    }
+
+    #[test]
     fn refresh_half_qは全計算の半分と完全一致する() {
         // why: 玉が動いた視点のアキュムレータ再計算（refresh）は
         // 探索の差分更新の一部であり、全計算の該当半分とビット
         // 単位で一致しなければ、玉の手の後だけ評価がずれる。
         // 内部の行加算を高速経路へ替える際の保証として、両視点・
         // 持ち駒のある局面で直接固定する。
-        let net = InferenceNet::from_network(&Network::new_with_l1(3, 128));
+        let mut net = InferenceNet::from_network(&Network::new_with_l1(3, 128));
+        // 学習済みでないネットはバイアスが全ゼロで、半分の
+        // 取り違え（開始オフセットの誤り）が見えなくなるため、
+        // 位置ごとに異なる値のパターンを入れて区別できるように
+        // する。
+        for (j, v) in net.b1_q.iter_mut().enumerate() {
+            *v = (j as i32) * 13 - 700;
+        }
         for sfen in [
             STARTPOS_SFEN,
             "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28",
