@@ -736,6 +736,26 @@ impl InferenceNet {
         acc_add_row_q(&mut acc[half..half + l1], row, sign);
     }
 
+    /// 整数アキュムレータの片方の半分へ、複数の特徴行の加減を
+    /// 1パスで適用する。
+    ///
+    /// updates は (特徴量, 符号) の列で、すべて half_offset が
+    /// 指す半分に属すること。1手分の更新をまとめることで、
+    /// アキュムレータの読み書きが更新行数分から1回に減る。
+    /// 整数加減算のみで、逐次適用とビット単位で一致する。
+    pub fn acc_apply_q(&self, acc: &mut [i32], half_offset: usize, updates: &[(usize, i32)]) {
+        if updates.is_empty() {
+            return;
+        }
+        let l1 = self.l1;
+        acc_apply_rows_q(
+            &self.w1_q,
+            l1,
+            &mut acc[half_offset..half_offset + l1],
+            updates,
+        );
+    }
+
     /// 整数アキュムレータから後段を計算し、先手視点の評価値を返す。
     ///
     /// 量子化した尾部が有効なら、入口の変換は i16 へのクランプ
@@ -1107,6 +1127,70 @@ unsafe fn acc_add_row_q_avx2(dst: &mut [i32], row: &[i32], sign: i32) {
     }
     while k < n {
         dst[k] += sign * row[k];
+        k += 1;
+    }
+}
+
+/// 複数の重み行の加減をアキュムレータの半分へ1パスで適用する。
+///
+/// 要素ごとに全更新行の寄与を合計してから加える。整数加減算
+/// のみで、部分和は全項の絶対値和以下に収まるため、行ごとの
+/// 逐次適用とビット単位で一致する。符号が ±1 以外の更新を
+/// 含む場合はスカラ経路で処理する。
+fn acc_apply_rows_q(w1_q: &[i32], l1: usize, dst: &mut [i32], updates: &[(usize, i32)]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if avx2_available() && updates.iter().all(|&(_, s)| s == 1 || s == -1) {
+            unsafe { acc_apply_rows_q_avx2(w1_q, l1, dst, updates) };
+            return;
+        }
+    }
+    for (j, d) in dst.iter_mut().enumerate() {
+        let mut delta = 0i32;
+        for &(f, sign) in updates {
+            delta += sign * w1_q[f * l1 + j];
+        }
+        *d += delta;
+    }
+}
+
+/// 複数の重み行の加減を1パスで適用する（AVX2 経路）。
+///
+/// 8要素ずつ、アキュムレータをレジスタに保持したまま全更新行
+/// を加減して書き戻す。余りはスカラで処理する。
+///
+/// # Safety
+/// 呼び出し側は AVX2 が使えることを実行時検出で確認し、
+/// すべての符号が ±1 であること、dst の長さが l1 であること。
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn acc_apply_rows_q_avx2(
+    w1_q: &[i32],
+    l1: usize,
+    dst: &mut [i32],
+    updates: &[(usize, i32)],
+) {
+    use std::arch::x86_64::*;
+    let mut k = 0;
+    while k + 8 <= l1 {
+        let mut d = _mm256_loadu_si256(dst.as_ptr().add(k) as *const __m256i);
+        for &(f, sign) in updates {
+            let v = _mm256_loadu_si256(w1_q.as_ptr().add(f * l1 + k) as *const __m256i);
+            d = if sign == 1 {
+                _mm256_add_epi32(d, v)
+            } else {
+                _mm256_sub_epi32(d, v)
+            };
+        }
+        _mm256_storeu_si256(dst.as_mut_ptr().add(k) as *mut __m256i, d);
+        k += 8;
+    }
+    while k < l1 {
+        let mut delta = 0i32;
+        for &(f, sign) in updates {
+            delta += sign * w1_q[f * l1 + k];
+        }
+        dst[k] += delta;
         k += 1;
     }
 }
@@ -1665,6 +1749,42 @@ mod tests {
                 tail.forward_aq_scalar(&clamped),
                 "l1={l1}"
             );
+        }
+    }
+
+    #[test]
+    fn acc_apply_qは逐次適用と完全一致する() {
+        // why: do_move の視点ごとの複数行更新を1パスへ融合すると、
+        // 加算の順序が変わる。整数加減算は順序によらず正確なため
+        // 逐次適用とビット単位で一致しなければならず、重複した
+        // 特徴や符号の打ち消しを含む更新列で固定する。一致しない
+        // 場合、探索中の評価だけが静かにずれる。
+        for l1 in [64usize, 128, 256, 512] {
+            let net = InferenceNet::from_network(&Network::new_with_l1(13, l1));
+            let mut rng = Rng::new(99);
+            for trial in 0..24 {
+                let half = if trial % 2 == 0 { 0 } else { l1 };
+                let base_f = if half == 0 { 0 } else { INPUT_HALF };
+                let n = 1 + rng.below(6);
+                let updates: Vec<(usize, i32)> = (0..n)
+                    .map(|_| {
+                        (
+                            base_f + rng.below(INPUT_HALF),
+                            if rng.below(2) == 0 { 1 } else { -1 },
+                        )
+                    })
+                    .collect();
+                let start: Vec<i32> = (0..l1 * 2)
+                    .map(|_| (rng.next_u64() % 4000) as i32 - 2000)
+                    .collect();
+                let mut fused = start.clone();
+                net.acc_apply_q(&mut fused, half, &updates);
+                let mut seq = start;
+                for &(f, sign) in &updates {
+                    net.acc_add_q(&mut seq, f, sign);
+                }
+                assert_eq!(fused, seq, "l1={l1} trial={trial}");
+            }
         }
     }
 

@@ -430,13 +430,20 @@ impl Searcher {
                 continue;
             }
             let king_sq = board.king_square(perspective);
+            // この視点の半分への更新を集め、1パスでまとめて適用
+            // する（最大で移動元・取った駒・持ち駒増減2件・
+            // 移動先の5件）。
+            let mut updates = [(0usize, 0i32); 5];
+            let mut n_updates = 0;
             if !is_drop && !king_move {
                 let f = piece_feature(perspective, king_sq, from as usize, mover);
-                net.acc_add_q(&mut acc, f, -1);
+                updates[n_updates] = (f, -1);
+                n_updates += 1;
             }
             if captured != 0 {
                 let f = piece_feature(perspective, king_sq, to, captured);
-                net.acc_add_q(&mut acc, f, -1);
+                updates[n_updates] = (f, -1);
+                n_updates += 1;
                 let demoted = demote_to(captured.abs());
                 let base = if demoted != 0 {
                     demoted
@@ -449,10 +456,12 @@ impl Searcher {
                         [hand_index(base) as usize] as usize;
                     if pre >= 1 {
                         let f = hand_feature(perspective, is_enemy, order, pre);
-                        net.acc_add_q(&mut acc, f, -1);
+                        updates[n_updates] = (f, -1);
+                        n_updates += 1;
                     }
                     let f = hand_feature(perspective, is_enemy, order, pre + 1);
-                    net.acc_add_q(&mut acc, f, 1);
+                    updates[n_updates] = (f, 1);
+                    n_updates += 1;
                 }
             }
             if is_drop {
@@ -462,10 +471,12 @@ impl Searcher {
                     let pre = board.hands[if color == SENTE { 0 } else { 1 }]
                         [hand_index(base) as usize] as usize;
                     let f = hand_feature(perspective, is_enemy, order, pre);
-                    net.acc_add_q(&mut acc, f, -1);
+                    updates[n_updates] = (f, -1);
+                    n_updates += 1;
                     if pre >= 2 {
                         let f = hand_feature(perspective, is_enemy, order, pre - 1);
-                        net.acc_add_q(&mut acc, f, 1);
+                        updates[n_updates] = (f, 1);
+                        n_updates += 1;
                     }
                 }
             }
@@ -476,8 +487,11 @@ impl Searcher {
                     mover
                 };
                 let f = piece_feature(perspective, king_sq, to, placed);
-                net.acc_add_q(&mut acc, f, 1);
+                updates[n_updates] = (f, 1);
+                n_updates += 1;
             }
+            let offset = if perspective == SENTE { 0 } else { net.l1() };
+            net.acc_apply_q(&mut acc, offset, &updates[..n_updates]);
         }
         board.make_move(m);
         if king_move {
