@@ -931,8 +931,9 @@ impl QuantTail {
         let width = acc.len();
         // 量子化したアキュムレータはノードごとの一時値なので、
         // ヒープ確保を避けてスタック上の固定バッファを使う
-        // （幅が収まらない場合だけ確保する）。
-        let mut aq_buf = [0i16; 512];
+        // （幅が収まらない場合だけ確保する）。バッファは現在の
+        // 最大幅（第1層512＝入力1,024）まで収まる大きさにする。
+        let mut aq_buf = [0i16; 1024];
         let mut aq_vec: Vec<i16> = Vec::new();
         let aq: &[i16] = if width <= aq_buf.len() {
             for k in 0..width {
@@ -959,7 +960,7 @@ impl QuantTail {
     /// アキュムレータ側で既に行われている。
     fn forward_q(&self, acc_q: &[i32]) -> f32 {
         let width = acc_q.len();
-        let mut aq_buf = [0i16; 512];
+        let mut aq_buf = [0i16; 1024];
         let mut aq_vec: Vec<i16> = Vec::new();
         let aq: &[i16] = if width <= aq_buf.len() {
             for k in 0..width {
