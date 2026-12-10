@@ -963,15 +963,11 @@ impl QuantTail {
         let mut aq_buf = [0i16; 1024];
         let mut aq_vec: Vec<i16> = Vec::new();
         let aq: &[i16] = if width <= aq_buf.len() {
-            for k in 0..width {
-                aq_buf[k] = acc_q[k].clamp(-32768, 32767) as i16;
-            }
+            clamp_i32_to_i16(acc_q, &mut aq_buf[..width]);
             &aq_buf[..width]
         } else {
             aq_vec.resize(width, 0);
-            for k in 0..width {
-                aq_vec[k] = acc_q[k].clamp(-32768, 32767) as i16;
-            }
+            clamp_i32_to_i16(acc_q, &mut aq_vec);
             &aq_vec[..]
         };
         self.forward_aq(aq)
@@ -1055,6 +1051,54 @@ impl QuantTail {
         }
         let sum = dot_i8_i16_fast(&self.w4, &h2);
         self.b4 + sum as f32 * self.out_scale
+    }
+}
+
+/// i32 列を i16 の範囲へ飽和クランプして変換する。
+///
+/// AVX2 が使えれば飽和パック命令で変換する。packs_epi32 の
+/// 飽和は clamp(-32768, 32767) と定義が一致するため、結果は
+/// スカラ変換とビット単位で一致する。
+fn clamp_i32_to_i16(src: &[i32], dst: &mut [i16]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if avx2_available() {
+            unsafe { clamp_i32_to_i16_avx2(src, dst) };
+            return;
+        }
+    }
+    for (d, &v) in dst.iter_mut().zip(src.iter()) {
+        *d = v.clamp(-32768, 32767) as i16;
+    }
+}
+
+/// i32 列を i16 へ飽和変換する（AVX2 版）。
+///
+/// packs_epi32 は128ビットレーン内で [a の前半, b の前半] の
+/// 順に詰めるため、2 本の入力をまたぐ16要素ブロックでは
+/// 64ビット単位の並べ替えで元の順序へ戻す。余りはスカラで
+/// 処理する。
+///
+/// # Safety
+/// 呼び出し側は AVX2 が使えることを実行時検出で確認し、
+/// dst の長さが src 以上であること。
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn clamp_i32_to_i16_avx2(src: &[i32], dst: &mut [i16]) {
+    use std::arch::x86_64::*;
+    let n = src.len();
+    let mut k = 0;
+    while k + 16 <= n {
+        let lo = _mm256_loadu_si256(src.as_ptr().add(k) as *const __m256i);
+        let hi = _mm256_loadu_si256(src.as_ptr().add(k + 8) as *const __m256i);
+        let packed = _mm256_packs_epi32(lo, hi);
+        let ordered = _mm256_permute4x64_epi64::<0b11_01_10_00>(packed);
+        _mm256_storeu_si256(dst.as_mut_ptr().add(k) as *mut __m256i, ordered);
+        k += 16;
+    }
+    while k < n {
+        dst[k] = src[k].clamp(-32768, 32767) as i16;
+        k += 1;
     }
 }
 
@@ -1532,6 +1576,39 @@ mod tests {
         net.acc_add_q(&mut acc, f, -1);
         net.acc_add_q(&mut acc, f, 1);
         assert_eq!(acc, net.accumulate_q(&board));
+    }
+
+    #[test]
+    fn forward_qは飽和クランプ込みで従来変換と完全一致する() {
+        // why: 尾部の入口変換（i32→i16 の飽和クランプ）は評価の
+        // たびに走る。高速な変換経路（AVX2 の飽和パック等）に
+        // 置き換えても、i16 の範囲外の値を含む入力で従来の
+        // スカラ変換＋従来尾部とビット単位で一致しなければ、
+        // 飽和する局面でだけ評価が静かにずれる。幅は現行の
+        // 64〜512 すべてを対象にし、範囲外の値を混ぜて固定する。
+        for l1 in [64usize, 128, 256, 512] {
+            let mut infer = InferenceNet::from_network(&Network::new_with_l1(9, l1));
+            infer.enable_quantized_tail();
+            let tail = infer.tail.as_ref().unwrap();
+            let mut rng = Rng::new(123);
+            let width = l1 * 2;
+            let acc_q: Vec<i32> = (0..width)
+                .map(|i| match i % 7 {
+                    0 => 100_000,
+                    1 => -100_000,
+                    _ => (rng.next_u64() % 40000) as i32 - 20000,
+                })
+                .collect();
+            let clamped: Vec<i16> = acc_q
+                .iter()
+                .map(|&v| v.clamp(-32768, 32767) as i16)
+                .collect();
+            assert_eq!(
+                tail.forward_q(&acc_q),
+                tail.forward_aq_scalar(&clamped),
+                "l1={l1}"
+            );
+        }
     }
 
     #[test]
