@@ -125,21 +125,21 @@
   <div class="strip">
     <span><span class="dot"></span><b>Lishogi ボット稼働中</b> — rated・realTime のチャレンジ待ち</span>
     <span>公開リポジトリ: <a href="https://github.com/oki2a24/shogi-ai-muse" target="_blank" rel="noopener">oki2a24/shogi-ai-muse</a></span>
-    <span>スナップショット: <b>2026年12月11日</b>時点（ラウンド32 / EXP-0041 まで）</span>
+    <span>スナップショット: <b>2026年12月12日</b>時点（ラウンド33 / EXP-0042 まで）</span>
   </div>
 
   <!-- HERO: current strongest -->
   <div class="hero">
     <div class="hero-main">
-      <h1>現在の最強は <span class="lv">Lv12</span> —<br>幅256の量子化NNUE</h1>
-      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。ラウンド32では、まず重み表の格納を細くして推論を速くし（EXP-0040）、幅512重みを再判定しましたが棄却。続いて幅256のまま、Lv11 がラベル付けした500万局面コーパスで再学習した重みが SPRT 本判定で H1 に到達し、<b>Lv12</b> として新しい最強になりました（EXP-0041）。これで、EXP-0037（幅512＋500万局面）の棄却要因はデータではなく<b>幅512の推論コスト</b>だったことが確定し、<b>データの大規模化は単独でも効く</b>ことが分かりました。</p>
+      <h1>現在の最強は <span class="lv">Lv13</span> —<br>幅256の量子化NNUE</h1>
+      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。ラウンド33では、500万局面コーパスに実際の対局勝敗を復元し、教師スコアと勝敗を勝率空間で混ぜた <b>WDL 損失（λ=1/3）</b>で Lv12 重みから再学習した重みが SPRT 本判定で H1 に到達し、<b>Lv13</b> として新しい最強になりました（EXP-0042）。推論コストは不変のまま、<b>実際の勝敗という新しい情報源</b>が効いたことが分かりました。</p>
       <dl class="hero-facts">
         <div><dt>評価器</dt><dd>量子化 NNUE <small>（L1幅 256）</small></dd></div>
-        <div><dt>採用</dt><dd>2026-12-11 <small>EXP-0041</small></dd></div>
-        <div><dt>重みファイル</dt><dd>nnue_weights_lv12.json</dd></div>
-        <div><dt>探索</dt><dd>Lv11 と同一 <small>（NMP / LMR / 置換表の詰みスコア正規化 / SEE 順序付けと負SEE格下げ。重み表の格納は w1 行を i16 化）</small></dd></div>
-        <div><dt>重みの作り方</dt><dd>Lv11 が30kノードでラベル付けした<small>500万局面コーパスで再学習</small></dd></div>
-        <div><dt>判定</dt><dd>SPRT（300ms）653局で H1 到達 <small>353勝9分291敗・推定 +33 Elo（95%CI +6〜+60）</small></dd></div>
+        <div><dt>採用</dt><dd>2026-12-12 <small>EXP-0042</small></dd></div>
+        <div><dt>重みファイル</dt><dd>nnue_weights_lv13.json</dd></div>
+        <div><dt>探索</dt><dd>Lv12 と同一 <small>（NMP / LMR / 置換表の詰みスコア正規化 / SEE 順序付けと負SEE格下げ。重み表の格納は w1 行を i16 化）</small></dd></div>
+        <div><dt>重みの作り方</dt><dd>Lv12 重みから、教師スコアと実際の勝敗を混ぜた<small>WDL 損失（λ=1/3、scale=1400）で再学習</small></dd></div>
+        <div><dt>判定</dt><dd>SPRT（300ms）739局で H1 到達 <small>397勝11分331敗・推定 +31 Elo（95%CI +6〜+56）</small></dd></div>
       </dl>
     </div>
     <div class="hero-side">
@@ -164,10 +164,10 @@
 
   <!-- LEVELS -->
   <section aria-labelledby="h-levels">
-    <div class="sec-head"><h2 id="h-levels">レベルの変遷 Lv1 – Lv12</h2><p>新しい最強が生まれるたびに次のレベルとして追加し、過去のレベルは改番も削除もしない — それがこのプロジェクトの約束です。タップで詳細を表示します。</p></div>
+    <div class="sec-head"><h2 id="h-levels">レベルの変遷 Lv1 – Lv13</h2><p>新しい最強が生まれるたびに次のレベルとして追加し、過去のレベルは改番も削除もしない — それがこのプロジェクトの約束です。タップで詳細を表示します。</p></div>
     <div class="ladder" role="tablist" aria-label="レベル一覧" id="ladder"></div>
     <div class="lv-detail" id="lvDetail" role="tabpanel"></div>
-    <p style="color:var(--muted);font-size:13px;margin:10px 2px 0">レベルの定義はコード上の <code>DIFFICULTY_LEVELS</code>（<code>rust/src/search.rs</code>）が唯一の正本で、各行は「探索の構成 ＋ 評価器 ＋ 重みファイル名」の組です。Lv1〜Lv5 は重みファイルがあっても常に PST 評価で動き、Lv6〜Lv12 は量子化 NNUE の重みが読み込めない場合に Lv5 として振る舞います。Lv9・Lv10 では探索の構成は Lv5 系のまま、評価器の重みだけが世代交代し、Lv11 では探索の構成は Lv10 と同一のまま第1層の幅が 128 から 256 へ広がり、Lv12 では幅256のまま500万局面コーパスで再学習した重みに世代交代しています。</p>
+    <p style="color:var(--muted);font-size:13px;margin:10px 2px 0">レベルの定義はコード上の <code>DIFFICULTY_LEVELS</code>（<code>rust/src/search.rs</code>）が唯一の正本で、各行は「探索の構成 ＋ 評価器 ＋ 重みファイル名」の組です。Lv1〜Lv5 は重みファイルがあっても常に PST 評価で動き、Lv6〜Lv13 は量子化 NNUE の重みが読み込めない場合に Lv5 として振る舞います。Lv9・Lv10 では探索の構成は Lv5 系のまま、評価器の重みだけが世代交代し、Lv11 では探索の構成は Lv10 と同一のまま第1層の幅が 128 から 256 へ広がり、Lv12 では幅256のまま500万局面コーパスで再学習した重みに、Lv13 では教師スコアと実際の勝敗を混ぜた学習で得た重みに世代交代しています。</p>
   </section>
 
   <!-- EXPERIMENTS -->
@@ -180,6 +180,7 @@
       <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
     </div>
     <div class="exp-list" id="expList">
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0042<small>2026-12-12</small></div><div class="exp-body"><h3>ラウンド33：勝敗混合（WDL）学習 → Lv13</h3><p>500万局面コーパスの勝敗を、自己対局コーパスから SFEN 結合で復元しました（選択列が <b>5,000,000件完全一致</b>、結合率100%）。較正曲線の実測から勝率変換の <b>scale=1400</b> を決め、教師スコア2/3＋勝敗1/3の <b>WDL 損失</b>（λ=1/3、sigmoid 空間MSE）で Lv12 重みから再学習しました。WDL holdout 損失は <b>0.0280 → 0.0271</b>（epoch 5 が最良）、スコアのみ損失は <b>1.7598 → 2.0746</b> と悪化し、Brier は <b>0.2095 → 0.2057</b> と改善。選別（固定60kノード×20局）は <b>13–7</b> で通過し、SPRT 本判定（300ms）は <b>739局・397勝11分331敗</b>、LLR <b>+2.949</b> で H1 に到達。<b>Lv13 として採用</b>しました（Elo 推定 <b>+31</b>、95%CI <b>+6〜+56</b>、コミット <code>df323a7</code>）。推論コストは同等（平均ノード 候補 <b>52,736</b> 対 Lv12 <b>55,197</b>）で、教師より弱い自己対局の勝敗でも新しい情報源として効いたことが分かりました。</p></div><span class="badge adopt">採用 → Lv13</span></article>
       <article class="exp" data-kind="adopt"><div class="id">EXP-0041<small>2026-12-11</small></div><div class="exp-body"><h3>ラウンド32 フェーズA：幅256で500万局面再学習 → Lv12</h3><p>幅は256のまま、<b>Lv11 が30kノードでラベル付けした500万局面コーパス</b>で再学習した重みを判定しました。学習前の確認では評価スケールのずれは実質なし（<b>label = 1.022×static + 10.6</b>、相関 <b>0.943</b>、最適ゲインでも MSE 改善は <b>0.35%</b> のみ）で、学習レシピにも明らかな欠陥はありませんでした。holdout は <b>1.9177 → 1.8930 → 1.8272 → 1.7901 → 1.7783 → 1.7598</b>（epoch 5 が最良）。選別（固定60kノード×20局）は <b>14–6</b> で通過し、SPRT 本判定（300ms）は <b>653局・353勝9分291敗</b>、LLR <b>+2.979</b> で H1 に到達。<b>Lv12 として採用</b>しました（Elo 推定 <b>+33</b>、95%CI <b>+6〜+60</b>、コミット <code>8485bdf</code>）。結論として、EXP-0037（幅512＋500万局面）の棄却要因はデータではなく<b>幅512の推論コスト</b>だったことが帰属分離で確定し、<b>データの大規模化は単独でも効いた</b>ことが分かりました。</p></div><span class="badge adopt">採用 → Lv12</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0040<small>2026-12-11</small></div><div class="exp-body"><h3>ラウンド32：幅512重みの再判定</h3><p>フェーズBの高速化でゲートを通過したため、訓練済みの<b>幅512重み</b>を「大きい試み」段で再判定しました。選別（固定60kノード×20局）は <b>11–9</b> で通過しましたが、SPRT 本判定（300ms）は上限 <b>1,000局</b>で <b>UNDECIDED</b>（<b>507勝11分482敗</b>、LLR <b>−2.576</b>、Elo 推定 <b>+9</b>、95%CI <b>−13〜+30</b>）となり<b>棄却</b>しました。平均ノード数は候補 <b>44,766</b> 対 Lv11 <b>53,644</b>（<b>83.4%</b>）で、幅512の推論コストが依然として重くのしかかっています。</p></div><span class="badge reject">棄却</span></article>
       <article class="exp" data-kind="infra"><div class="id">EXP-0040<small>2026-12-11</small></div><div class="exp-body"><h3>ラウンド32 フェーズB：w1 行の格納を i16 化</h3><p>NNUE 第1層の重み行（w1）の格納を <b>i32 から i16</b> に細くし、重み表のメモリ交通量を半減しました。計算結果は<b>ビット一致</b>（幅256・幅512とも旧バイナリと全 info 行が一致）で、nps は幅256で<b>約+4%</b>、幅512で<b>約+6.6%</b>向上。ADR-0017 の「ビット一致の最適化」段で<b>採用</b>しました（コミット <code>670b6dd</code>）。この高速化がゲートを通過したため、幅512重みの再判定（上記）へ進みました。</p></div><span class="badge infra">基盤として採用</span></article>
@@ -271,7 +272,7 @@
 
   <footer>
     <span>正本はリポジトリ（コード・docs/history・ADR）にあります。このページはそれを読むための窓です。</span>
-    <span>最終反映: 2026-12-11（EXP-0041 まで）</span>
+    <span>最終反映: 2026-12-12（EXP-0042 まで）</span>
   </footer>
 </div>
 
@@ -289,7 +290,8 @@
     {n:9,tag:"NNUE 幅128",eval:"量子化 NNUE（Lv8 のラベルで微調整）",weights:"nnue_weights_lv9.json（約9.5MB）",search:"Lv5 と同一",exp:"EXP-0028 で採用（2026-12-07）",desc:"Lv8 自身を教師にするレシピの再適用。Lv8 で round18 コーパスの 120,000 局面をリラベルし、Lv8 の重みからファインチューニングしました（holdout 1.6872 → 1.5856）。選別 11勝9敗、300ms × 20局で Lv8 に 14勝5敗1分。探索の構成は Lv5 系のまま、重みだけが世代交代しています。開始局面の評価値は +52。"},
     {n:10,tag:"NNUE 幅128",eval:"量子化 NNUE（Lv9 の自己対局データで微調整）",weights:"nnue_weights_lv10.json（約9.5MB）",search:"Lv5 と同一",exp:"EXP-0029 で採用（2026-12-07）",desc:"Lv9 同士の自己対局 1,600 局から生成した 94,529 局面を Lv9 でリラベルし、ファインチューニングしました（holdout 1.9122 → 1.6089）。選別 11勝9敗、300ms × 20局で Lv9 に 12勝8敗。教師の世代交代は2世代連続で再現しましたが、勝ち越し幅は縮小し、利得は逓減傾向です。開始局面の評価値は −39。2026-12-08 に Lv11 が採用されるまで最強でした（Lv11 採用前の最強構成）。"},
     {n:11,tag:"NNUE 幅256",eval:"量子化 NNUE（L1幅 256）",weights:"nnue_weights_lv11.json",search:"Lv10 と同一",exp:"EXP-0034 で採用（2026-12-08）",desc:"Lv12 採用前の最強構成。NNUE 第1層の幅を 128 から 256 に広げた構成で、初期化は Lv10 の重みを関数保存的に拡張しました（新規ユニットは初期状態で寄与ゼロ、初期関数は Lv10 と完全一致を実測で確認）。学習データとレシピは EXP-0031 と同一（Lv10 リラベルの 120万局面、delta-weight 6、lr 0.005、5エポック、raw-score）で、holdout は 1.5248 → 1.5072（epoch 3 が最良）。選別（固定60kノード×20局）は 9勝11敗でしたが、SPRT 本判定（300ms、H0: 0 / H1: +35 Elo）では 162局・98勝3分61敗、LLR +2.962 で H1 に到達し、Lv11 として採用されました（Elo 推定 約 +81）。候補の平均ノード数は Lv10 より約16%少なかったものの、評価の質が上回りました。探索の構成（NMP・LMR・置換表の詰みスコア正規化・SEE 順序付けと負SEE格下げ）は Lv10 と同一です。"},
-    {n:12,tag:"NNUE 幅256・現最強",eval:"量子化 NNUE（L1幅 256）",weights:"nnue_weights_lv12.json",search:"Lv11 と同一（w1 行の格納は i16 化）",exp:"EXP-0041 で採用（2026-12-11）",desc:"現在地。幅256のまま、Lv11 が30kノードでラベル付けした500万局面コーパスで再学習した重みを持つ構成です。学習前の確認では評価スケールのずれは実質なし（label = 1.022×static + 10.6、相関 0.943、最適ゲインでも MSE 改善は 0.35% のみ）で、学習レシピにも明らかな欠陥はありませんでした。holdout は 1.9177 → 1.8930 → 1.8272 → 1.7901 → 1.7783 → 1.7598（epoch 5 が最良）。選別（固定60kノード×20局）は 14–6 で通過し、SPRT 本判定（300ms）は 653局・353勝9分291敗、LLR +2.979 で H1 に到達して Lv12 として採用されました（Elo 推定 +33、95%CI +6〜+60、コミット 8485bdf）。EXP-0037（幅512＋500万局面）の棄却要因はデータではなく幅512の推論コストだったことが帰属分離で確定し、データの大規模化は単独でも効いたことが分かりました。探索の構成は Lv11 と同一です。"}
+    {n:12,tag:"NNUE 幅256",eval:"量子化 NNUE（L1幅 256）",weights:"nnue_weights_lv12.json",search:"Lv11 と同一（w1 行の格納は i16 化）",exp:"EXP-0041 で採用（2026-12-11）",desc:"Lv13 採用前の最強構成。幅256のまま、Lv11 が30kノードでラベル付けした500万局面コーパスで再学習した重みを持つ構成です。学習前の確認では評価スケールのずれは実質なし（label = 1.022×static + 10.6、相関 0.943、最適ゲインでも MSE 改善は 0.35% のみ）で、学習レシピにも明らかな欠陥はありませんでした。holdout は 1.9177 → 1.8930 → 1.8272 → 1.7901 → 1.7783 → 1.7598（epoch 5 が最良）。選別（固定60kノード×20局）は 14–6 で通過し、SPRT 本判定（300ms）は 653局・353勝9分291敗、LLR +2.979 で H1 に到達して Lv12 として採用されました（Elo 推定 +33、95%CI +6〜+60、コミット 8485bdf）。EXP-0037（幅512＋500万局面）の棄却要因はデータではなく幅512の推論コストだったことが帰属分離で確定し、データの大規模化は単独でも効いたことが分かりました。探索の構成は Lv11 と同一です。"},
+    {n:13,tag:"NNUE 幅256・現最強",eval:"量子化 NNUE（L1幅 256）",weights:"nnue_weights_lv13.json",search:"Lv12 と同一",exp:"EXP-0042 で採用（2026-12-12）",desc:"現在地。Lv12 重みを初期値に、500万局面コーパスで教師スコアと実際の対局勝敗を勝率空間で混ぜた WDL 損失（λ=1/3、scale=1400）でファインチューニングした重みを持つ構成です。勝敗は自己対局コーパスから SFEN 結合で復元し（500万件完全一致、結合率100%）、scale は較正曲線の実測から決めました。WDL holdout 損失は 0.0280 → 0.0277 → 0.0275 → 0.0274 → 0.0272 → 0.0271（epoch 5 が最良）、スコアのみ損失は 1.7598 → 2.0746 と悪化し、Brier は 0.2095 → 0.2057 と改善しました。選別（固定60kノード×20局）は 13–7 で通過し、SPRT 本判定（300ms）は 739局・397勝11分331敗、LLR +2.949 で H1 に到達して Lv13 として採用されました（Elo 推定 +31、95%CI +6〜+56、コミット df323a7）。探索の構成は Lv12 と同一で、推論コストも同等です。"}
   ];
   var ladder=document.getElementById('ladder'), detail=document.getElementById('lvDetail');
   levels.forEach(function(lv,i){
