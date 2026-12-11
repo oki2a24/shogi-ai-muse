@@ -259,6 +259,21 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv12.json"),
     },
+    // Lv13: 量子化NNUE評価（Lv12重みを初期値に、500万局面コーパスで
+    // 教師スコアと実際の勝敗を勝率空間で混ぜたWDL損失（λ=1/3、
+    // scale=1400）でファインチューニングした重み、EXP-0042で採用）。
+    // 探索の構成はLv12と同じ。重みファイルが読み込めない場合は
+    // 手作り評価にフォールバックする。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv13.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -1226,7 +1241,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 12);
+        assert_eq!(difficulty_count(), 13);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1242,6 +1257,17 @@ mod tests {
         assert_eq!(
             difficulty_level(12).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv12.json")
+        );
+    }
+
+    // why: Lv13は評価器だけがLv12と違い、探索の構成は同一である
+    // （EXP-0042の採用構成）。段階表の同値が崩れないようにする。
+    #[test]
+    fn difficulty_lv13_search_config_equals_lv12() {
+        assert_eq!(difficulty_config(13), difficulty_config(12));
+        assert_eq!(
+            difficulty_level(13).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv13.json")
         );
     }
 

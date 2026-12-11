@@ -180,13 +180,14 @@ ShogiHome 自体が未インストールの場合は、公式 Releases
 ## 補足: Difficulty オプション
 
 このエンジンは USI オプション `Difficulty`（combo 型、既定は
-`Lv12`）を持ち、ShogiHome のエンジン設定で強さの段階を選べます。
+`Lv13`）を持ち、ShogiHome のエンジン設定で強さの段階を選べます。
 
-- 値: `Lv1`〜`Lv12`。数字が大きいほど強く、`Lv12` が現在の最強
+- 値: `Lv1`〜`Lv13`。数字が大きいほど強く、`Lv13` が現在の最強
   構成、`Lv1` が剪定のない初期構成です（段階は開発の強化履歴に
   対応します）。
-- `Lv12`・`Lv11`・`Lv10`・`Lv9`・`Lv8`・`Lv7`・`Lv6` は量子化NNUE評価です。それぞれエンジン本体の
-  隣に専用の重みファイル（`nnue_weights_lv12.json` /
+- `Lv13`・`Lv12`・`Lv11`・`Lv10`・`Lv9`・`Lv8`・`Lv7`・`Lv6` は量子化NNUE評価です。それぞれエンジン本体の
+  隣に専用の重みファイル（`nnue_weights_lv13.json` /
+  `nnue_weights_lv12.json` /
   `nnue_weights_lv11.json` /
   `nnue_weights_lv10.json` / `nnue_weights_lv9.json` / `nnue_weights_lv8.json` /
   `nnue_weights_lv7.json` / `nnue_weights_lv6.json`、リポジトリの
@@ -198,7 +199,7 @@ ShogiHome 自体が未インストールの場合は、公式 Releases
 - 設定方法: `setoption name Difficulty value Lv3` のように送ります。
 - エンジンは `usinewgame` を受けても段階を保持します。再送は
   不要です。
-- 人間から段階の指定がない場合は、既定の `Lv12` のままで構いません。
+- 人間から段階の指定がない場合は、既定の `Lv13` のままで構いません。
 
 ## トラブルシューティング（AI 向け）
 
