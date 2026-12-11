@@ -19,6 +19,15 @@
 //! 生スコア目標は誤差が大きくランダム初期化では活性化が死にやすい
 //! ため、学習済みの重みから小さい学習率で尺度だけを伸ばす用途を想定。
 //!
+//! オプション --outcome-lambda λ を付けると、損失を勝率空間の
+//! WDL 損失にする（EXP-0042）。
+//! loss = (sigmoid(pred/scale) - p_target)^2、
+//! p_target = (1-λ)sigmoid(score/scale) + λ·result。
+//! scale は --outcome-scale（既定1400、スコアと実勝率の較正から
+//! 決める）。このとき result は実際の勝敗（先手視点 1/0/0.5）で
+//! なければならない。詰みスコア級のサンプルは生スコア目標と
+//! 同じく除外する。
+//!
 //! --delta-weight 重み を付けると、水準の学習に加えて差分学習を行う
 //! （ADR-0011）。各サンプルについてランダムな子局面を作り、NNUE の
 //! 親子評価差が手作り評価の親子評価差に近づくよう補助損失を加える。
@@ -72,6 +81,27 @@ fn target_score(score: f64, result: f64) -> f64 {
     SCORE_SCALE * (p / (1.0 - p)).ln()
 }
 
+/// 勝敗混合（WDL）の目標勝率 p_target を作る（EXP-0042）。
+///
+/// p_target = (1-λ)·sigmoid(score/scale) + λ·result。scale は
+/// スコアと実勝率の較正から決める定数で、SCORE_SCALE（400）とは
+/// 別に持つ。教師スコアの尺度では勝率が過度に極端になるため
+/// （ラウンド33の較正測定で最適 scale≈1450）。
+fn wdl_target_p(score: f64, result: f64, lambda: f64, scale: f64) -> f64 {
+    (1.0 - lambda) * sigmoid(score / scale) + lambda * result
+}
+
+/// 勝敗混合損失 (sigmoid(pred/scale) - p_target)^2 の出力勾配。
+///
+/// 正規化係数200を掛け、λ=0・p=0.5近傍で既存のcp空間MSE勾配
+/// （2(pred-score)/400^2）と大きさを揃える（比は約0.0051）。
+/// 学習率のレジームを生スコア学習と共通にするため。
+fn wdl_grad(pred: f64, score: f64, result: f64, lambda: f64, scale: f64) -> f64 {
+    let p = sigmoid(pred / scale);
+    let p_target = wdl_target_p(score, result, lambda, scale);
+    200.0 * 2.0 * (p - p_target) * p * (1.0 - p) / scale
+}
+
 /// JSONLの1行から数値フィールドを取り出す。
 fn extract_number(line: &str, key: &str) -> Option<f64> {
     let pattern = format!("\"{key}\": ");
@@ -91,12 +121,56 @@ fn extract_sfen(line: &str) -> Option<String> {
     Some(line[start..end].to_string())
 }
 
-/// JSONLファイルを (特徴量列, 目標スコア) の列に変換する。
-///
-/// raw_score が真なら目標は探索評価値そのものとし、詰みスコア級の
-/// サンプルは目標が評価値の尺度でないため除外する。偽なら従来通り
-/// 探索評価値と勝敗を混ぜた目標を作る。
-fn load_samples(path: &str, raw_score: bool) -> Vec<(Vec<u32>, f64)> {
+/// 学習目標の作り方（モードと勝敗混合のパラメータ）。
+struct TargetParams {
+    /// 生スコア目標（--raw-score）。
+    raw_score: bool,
+    /// 勝敗混合の重み λ。0 より大きいとき混合目標を使う。
+    outcome_lambda: f64,
+    /// 勝敗混合の sigmoid スケール。
+    outcome_scale: f64,
+}
+
+impl TargetParams {
+    /// スコアと勝敗から目標を作る。除外すべきサンプルは None。
+    ///
+    /// 生スコアと勝敗混合では、詰みスコア級（|score| >= 10000）を
+    /// 除外する（目標が評価値の尺度でないため。サンプル集合を
+    /// EXP-0041 と同一に保つ意味もある）。
+    fn target(&self, score: f64, result: f64) -> Option<f64> {
+        if self.outcome_lambda > 0.0 {
+            // 勝敗混合では目標勝率を学習時に score/result から作る
+            // ため、target 欄にはスコアを保持する（指標記録用）。
+            if score.abs() >= 10000.0 {
+                return None;
+            }
+            Some(score)
+        } else if self.raw_score {
+            if score.abs() >= 10000.0 {
+                return None;
+            }
+            Some(score)
+        } else {
+            Some(target_score(score, result))
+        }
+    }
+}
+
+/// 学習サンプル1件（目標に加え、指標記録用のスコアと勝敗を持つ）。
+#[derive(Clone)]
+struct Sample<T> {
+    /// 特徴量列または局面。
+    input: T,
+    /// 学習目標スコア。
+    target: f64,
+    /// 教師スコア（スコアのみ損失の記録用）。
+    score: f64,
+    /// 実際の勝敗（Brier の記録用）。
+    result: f64,
+}
+
+/// JSONLファイルをサンプルの列に変換する。
+fn load_samples(path: &str, params: &TargetParams) -> Vec<Sample<Vec<u32>>> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut samples = Vec::new();
     for line in text.lines() {
@@ -107,25 +181,25 @@ fn load_samples(path: &str, raw_score: bool) -> Vec<(Vec<u32>, f64)> {
         ) else {
             continue;
         };
-        let target = if raw_score {
-            if score.abs() >= 10000.0 {
-                continue;
-            }
-            score
-        } else {
-            target_score(score, result)
+        let Some(target) = params.target(score, result) else {
+            continue;
         };
         let board = Board::from_sfen(&sfen);
-        samples.push((extract_features(&board), target));
+        samples.push(Sample {
+            input: extract_features(&board),
+            target,
+            score,
+            result,
+        });
     }
     samples
 }
 
-/// JSONLファイルを (局面, 目標スコア) の列に変換する。
+/// JSONLファイルを局面保持のサンプル列に変換する。
 ///
 /// 差分学習では子局面を作るために局面そのものが必要なため、
 /// load_samples と同じ目標計算で局面を保持する版を用意する。
-fn load_samples_with_boards(path: &str, raw_score: bool) -> Vec<(Board, f64)> {
+fn load_samples_with_boards(path: &str, params: &TargetParams) -> Vec<Sample<Board>> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut samples = Vec::new();
     for line in text.lines() {
@@ -136,15 +210,15 @@ fn load_samples_with_boards(path: &str, raw_score: bool) -> Vec<(Board, f64)> {
         ) else {
             continue;
         };
-        let target = if raw_score {
-            if score.abs() >= 10000.0 {
-                continue;
-            }
-            score
-        } else {
-            target_score(score, result)
+        let Some(target) = params.target(score, result) else {
+            continue;
         };
-        samples.push((Board::from_sfen(&sfen), target));
+        samples.push(Sample {
+            input: Board::from_sfen(&sfen),
+            target,
+            score,
+            result,
+        });
     }
     samples
 }
@@ -231,6 +305,50 @@ impl BestTracker {
 /// 水準の学習と差分学習をサンプルごとに交互に行う。検証誤差
 /// （水準損失）が最小だったエポックの重みを保存する点は通常の
 /// 学習と同じ。
+/// 予測値列から（目標損失、スコアのみ損失、勝敗Brier）を集計する。
+///
+/// 目標損失は勝敗混合時（λ>0）は sigmoid 空間MSE、それ以外は
+/// 既存のcp空間MSE。候補選択はこの目標損失で行う。
+fn aggregate_metrics<T>(
+    samples: &[Sample<T>],
+    preds: &[f64],
+    params: &TargetParams,
+) -> (f64, f64, f64) {
+    let n = samples.len() as f64;
+    let mut target_loss = 0.0;
+    let mut score_loss = 0.0;
+    let mut brier = 0.0;
+    for (s, pred) in samples.iter().zip(preds) {
+        if params.outcome_lambda > 0.0 {
+            let p = sigmoid(pred / params.outcome_scale);
+            let p_target = wdl_target_p(
+                s.score,
+                s.result,
+                params.outcome_lambda,
+                params.outcome_scale,
+            );
+            target_loss += (p - p_target) * (p - p_target);
+        } else {
+            let d = (pred - s.target) / SCORE_SCALE;
+            target_loss += d * d;
+        }
+        let d = (pred - s.score) / SCORE_SCALE;
+        score_loss += d * d;
+        let p = sigmoid(pred / params.outcome_scale);
+        brier += (p - s.result) * (p - s.result);
+    }
+    (target_loss / n, score_loss / n, brier / n)
+}
+
+/// 指標の表示用サフィックス（勝敗混合時のみスコア損失とBrierを足す）。
+fn metrics_suffix(params: &TargetParams, score_loss: f64, brier: f64) -> String {
+    if params.outcome_lambda > 0.0 {
+        format!(" holdout_score={score_loss:.4} holdout_brier={brier:.4}")
+    } else {
+        String::new()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_delta_training(
     data_paths: &[String],
@@ -238,7 +356,7 @@ fn run_delta_training(
     lr0: f64,
     seed: u64,
     out_path: &str,
-    raw_score: bool,
+    params: &TargetParams,
     delta_weight: f64,
     init_path: &str,
     l1: usize,
@@ -246,42 +364,55 @@ fn run_delta_training(
     let mut rng = Rng::new(seed);
     let mut positions = Vec::new();
     for path in data_paths {
-        positions.extend(load_samples_with_boards(path, raw_score));
+        positions.extend(load_samples_with_boards(path, params));
     }
     shuffle(&mut positions, &mut rng);
-    let holdout: Vec<(Board, f64)> = positions.iter().step_by(10).cloned().collect();
-    let mut train: Vec<(Board, f64)> = positions
+    let holdout: Vec<Sample<Board>> = positions.iter().step_by(10).cloned().collect();
+    let mut train: Vec<Sample<Board>> = positions
         .iter()
         .enumerate()
         .filter(|(i, _)| i % 10 != 0)
         .map(|(_, s)| s.clone())
         .collect();
     println!("samples: train={} holdout={}", train.len(), holdout.len());
-    let level_of = |net: &Network, samples: &[(Board, f64)]| -> f64 {
-        let feats: Vec<(Vec<u32>, f64)> = samples
+    let metrics_of = |net: &Network, samples: &[Sample<Board>]| -> (f64, f64, f64) {
+        let preds: Vec<f64> = samples
             .iter()
-            .map(|(b, t)| (extract_features(b), *t))
+            .map(|s| net.forward(&extract_features(&s.input)))
             .collect();
-        net.mean_loss(&feats)
+        aggregate_metrics(samples, &preds, params)
     };
     let mut network = match init_path {
         "" => Network::new_with_l1(seed, l1),
         path => Network::load(path).expect("初期重みを読み込めません"),
     };
+    let (train_loss, _, _) = metrics_of(&network, &train);
+    let (holdout_loss, hs, hb) = metrics_of(&network, &holdout);
     println!(
-        "initial loss: train={:.4} holdout={:.4}",
-        level_of(&network, &train),
-        level_of(&network, &holdout)
+        "initial loss: train={train_loss:.4} holdout={holdout_loss:.4}{}",
+        metrics_suffix(params, hs, hb)
     );
     let mut tracker = BestTracker::new();
     for epoch in 0..epochs {
         let lr = lr0 * 0.85f64.powi(epoch as i32);
         shuffle(&mut train, &mut rng);
-        for (idx, (board, target)) in train.iter().enumerate() {
-            let parent_features = extract_features(board);
-            network.train_sample(&parent_features, *target, lr);
+        for (idx, sample) in train.iter().enumerate() {
+            let parent_features = extract_features(&sample.input);
+            if params.outcome_lambda > 0.0 {
+                let pred = network.forward(&parent_features);
+                let g = wdl_grad(
+                    pred,
+                    sample.score,
+                    sample.result,
+                    params.outcome_lambda,
+                    params.outcome_scale,
+                );
+                network.train_sample_grad(&parent_features, g, lr);
+            } else {
+                network.train_sample(&parent_features, sample.target, lr);
+            }
             let mut crng = Rng::new(seed ^ ((epoch as u64) << 32) ^ (idx as u64));
-            if let Some((child_features, d_pst)) = random_child(board, &mut crng) {
+            if let Some((child_features, d_pst)) = random_child(&sample.input, &mut crng) {
                 network.train_delta_pair(
                     &parent_features,
                     &child_features,
@@ -291,14 +422,14 @@ fn run_delta_training(
                 );
             }
         }
-        let holdout_loss = level_of(&network, &holdout);
+        let (train_loss, _, _) = metrics_of(&network, &train);
+        let (holdout_loss, hs, hb) = metrics_of(&network, &holdout);
         println!(
-            "epoch {}/{} (lr={:.3}): train={:.4} holdout={:.4}",
+            "epoch {}/{} (lr={:.3}): train={train_loss:.4} holdout={holdout_loss:.4}{}",
             epoch + 1,
             epochs,
             lr,
-            level_of(&network, &train),
-            holdout_loss
+            metrics_suffix(params, hs, hb)
         );
         tracker.observe(&network, holdout_loss, epoch + 1, Some(out_path));
     }
@@ -331,7 +462,11 @@ fn main() {
     let lr0: f64 = arg(&args, "--lr", "0.1").parse().unwrap();
     let seed: u64 = arg(&args, "--seed", "7").parse().unwrap();
     let out_path = arg(&args, "--out", "nnue_weights.json");
-    let raw_score = args.iter().any(|a| a == "--raw-score");
+    let params = TargetParams {
+        raw_score: args.iter().any(|a| a == "--raw-score"),
+        outcome_lambda: arg(&args, "--outcome-lambda", "0").parse().unwrap(),
+        outcome_scale: arg(&args, "--outcome-scale", "1400").parse().unwrap(),
+    };
     let delta_weight: f64 = arg(&args, "--delta-weight", "0").parse().unwrap();
     // 第1層の幅（--init を使う場合は重みファイルの幅が優先される）。
     let l1: usize = arg(&args, "--l1", "64").parse().unwrap();
@@ -343,7 +478,7 @@ fn main() {
             lr0,
             seed,
             &out_path,
-            raw_score,
+            &params,
             delta_weight,
             &init_path,
             l1,
@@ -354,40 +489,59 @@ fn main() {
     let mut rng = Rng::new(seed);
     let mut samples = Vec::new();
     for path in &data_paths {
-        samples.extend(load_samples(path, raw_score));
+        samples.extend(load_samples(path, &params));
     }
     shuffle(&mut samples, &mut rng);
-    let holdout: Vec<(Vec<u32>, f64)> = samples.iter().step_by(10).cloned().collect();
-    let mut train: Vec<(Vec<u32>, f64)> = samples
+    let holdout: Vec<Sample<Vec<u32>>> = samples.iter().step_by(10).cloned().collect();
+    let mut train: Vec<Sample<Vec<u32>>> = samples
         .iter()
         .enumerate()
         .filter(|(i, _)| i % 10 != 0)
         .map(|(_, s)| s.clone())
         .collect();
     println!("samples: train={} holdout={}", train.len(), holdout.len());
+    let metrics_of = |net: &Network, samples: &[Sample<Vec<u32>>]| -> (f64, f64, f64) {
+        let preds: Vec<f64> = samples.iter().map(|s| net.forward(&s.input)).collect();
+        aggregate_metrics(samples, &preds, &params)
+    };
 
     let mut network = match arg(&args, "--init", "").as_str() {
         "" => Network::new_with_l1(seed, l1),
         init_path => Network::load(init_path).expect("初期重みを読み込めません"),
     };
+    let (train_loss, _, _) = metrics_of(&network, &train);
+    let (holdout_loss, hs, hb) = metrics_of(&network, &holdout);
     println!(
-        "initial loss: train={:.4} holdout={:.4}",
-        network.mean_loss(&train),
-        network.mean_loss(&holdout)
+        "initial loss: train={train_loss:.4} holdout={holdout_loss:.4}{}",
+        metrics_suffix(&params, hs, hb)
     );
     let mut tracker = BestTracker::new();
     for epoch in 0..epochs {
         let lr = lr0 * 0.85f64.powi(epoch as i32);
         shuffle(&mut train, &mut rng);
-        network.train_epoch(&train, lr);
-        let holdout_loss = network.mean_loss(&holdout);
+        for sample in &train {
+            if params.outcome_lambda > 0.0 {
+                let pred = network.forward(&sample.input);
+                let g = wdl_grad(
+                    pred,
+                    sample.score,
+                    sample.result,
+                    params.outcome_lambda,
+                    params.outcome_scale,
+                );
+                network.train_sample_grad(&sample.input, g, lr);
+            } else {
+                network.train_sample(&sample.input, sample.target, lr);
+            }
+        }
+        let (train_loss, _, _) = metrics_of(&network, &train);
+        let (holdout_loss, hs, hb) = metrics_of(&network, &holdout);
         println!(
-            "epoch {}/{} (lr={:.3}): train={:.4} holdout={:.4}",
+            "epoch {}/{} (lr={:.3}): train={train_loss:.4} holdout={holdout_loss:.4}{}",
             epoch + 1,
             epochs,
             lr,
-            network.mean_loss(&train),
-            holdout_loss
+            metrics_suffix(&params, hs, hb)
         );
         tracker.observe(&network, holdout_loss, epoch + 1, Some(&out_path));
     }
@@ -455,6 +609,34 @@ mod tests {
         assert_eq!(before, after);
         assert_eq!(tracker.best_epoch(), 1);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn 勝敗混合勾配は予測が目標に一致すれば0になる() {
+        // why: λ=0 で予測=教師スコアなら更新が起きないことが、
+        // 帰属分離（変更は勝敗混合だけ）の前提。
+        for score in [-2000.0, -400.0, 0.0, 300.0, 1500.0] {
+            let g = wdl_grad(score, score, 1.0, 0.0, 1400.0);
+            assert!(g.abs() < 1e-12, "score={score} g={g}");
+        }
+    }
+
+    #[test]
+    fn 勝敗混合勾配の向きと大きさ() {
+        // why: 勝ちは予測を上げる向き（勾配は負）、負けは下げる向きに
+        // 働き、大きさが既存cp-MSEの勾配レジームと同程度であることを
+        // 固定する（正規化係数K=200の根拠）。
+        let win = wdl_grad(0.0, 0.0, 1.0, 1.0 / 3.0, 1400.0);
+        let draw = wdl_grad(0.0, 0.0, 0.5, 1.0 / 3.0, 1400.0);
+        let loss = wdl_grad(0.0, 0.0, 0.0, 1.0 / 3.0, 1400.0);
+        assert!(win < draw && draw < loss);
+        assert!(draw.abs() < 1e-12);
+        // p=0.5, p_target=2/3: g = 200*2*(0.5-2/3)*0.25/1400
+        let expected = 200.0 * 2.0 * (0.5 - 2.0 / 3.0) * 0.25 / 1400.0;
+        assert!((win - expected).abs() < 1e-12);
+        // 極端な予測では勾配が消える（sigmoid空間MSEの性質）
+        let extreme = wdl_grad(20000.0, 0.0, 0.0, 1.0 / 3.0, 1400.0);
+        assert!(extreme.abs() < 1e-6);
     }
 
     #[test]
