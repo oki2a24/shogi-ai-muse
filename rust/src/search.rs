@@ -245,6 +245,20 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv11.json"),
     },
+    // Lv12: 量子化NNUE評価（幅256のまま、Lv11自身が30kノードで
+    // ラベル付けした500万局面コーパスでファインチューニングした
+    // 重み、EXP-0041で採用）。探索の構成はLv11と同じ。重み
+    // ファイルが読み込めない場合は手作り評価にフォールバックする。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv12.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -1212,11 +1226,22 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 11);
+        assert_eq!(difficulty_count(), 12);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv11.json")
+        );
+    }
+
+    // why: Lv12は評価器だけがLv11と違い、探索の構成は同一である
+    // （EXP-0041の採用構成）。段階表の同値が崩れないようにする。
+    #[test]
+    fn difficulty_lv12_search_config_equals_lv11() {
+        assert_eq!(difficulty_config(12), difficulty_config(11));
+        assert_eq!(
+            difficulty_level(12).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv12.json")
         );
     }
 
