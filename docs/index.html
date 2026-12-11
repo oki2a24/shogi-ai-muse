@@ -297,8 +297,8 @@
   levels.forEach(function(lv,i){
     var b=document.createElement('button');
     b.type='button'; b.className='lv-btn'; b.setAttribute('role','tab');
-    b.setAttribute('aria-selected', lv.n===12?'true':'false');
-    b.innerHTML=(lv.n===12?'<span class="now">現在の最強</span>':'')+'<span class="n">Lv'+lv.n+'</span><span class="t">'+lv.tag+'</span>';
+    b.setAttribute('aria-selected', lv.n===13?'true':'false');
+    b.innerHTML=(lv.n===13?'<span class="now">現在の最強</span>':'')+'<span class="n">Lv'+lv.n+'</span><span class="t">'+lv.tag+'</span>';
     b.addEventListener('click',function(){ select(lv.n); });
     ladder.appendChild(b);
   });
@@ -309,7 +309,7 @@
       '<dl><div><dt>評価器</dt><dd>'+lv.eval+'</dd></div><div><dt>重み</dt><dd>'+lv.weights+'</dd></div><div><dt>探索</dt><dd>'+lv.search+'</dd></div></dl>'+
       '<p>'+lv.desc+'</p>';
   }
-  select(12);
+  select(13);
   // experiment filters
   var btns=document.querySelectorAll('.filters button');
   var exps=document.querySelectorAll('#expList .exp');
