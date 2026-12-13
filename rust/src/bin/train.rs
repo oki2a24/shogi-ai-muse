@@ -37,7 +37,7 @@
 
 use shogi_ai_rs::board::Board;
 use shogi_ai_rs::evaluate::evaluate;
-use shogi_ai_rs::nnue::{extract_features, Network, Rng, SCORE_SCALE};
+use shogi_ai_rs::nnue::{extract_features_for, Network, Rng, SCORE_SCALE};
 
 /// 引数から --キー 値 の値を取り出す（複数指定は data 用に別途処理）。
 fn arg(args: &[String], key: &str, default: &str) -> String {
@@ -170,7 +170,7 @@ struct Sample<T> {
 }
 
 /// JSONLファイルをサンプルの列に変換する。
-fn load_samples(path: &str, params: &TargetParams) -> Vec<Sample<Vec<u32>>> {
+fn load_samples(path: &str, params: &TargetParams, input_dim: usize) -> Vec<Sample<Vec<u32>>> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut samples = Vec::new();
     for line in text.lines() {
@@ -186,7 +186,7 @@ fn load_samples(path: &str, params: &TargetParams) -> Vec<Sample<Vec<u32>>> {
         };
         let board = Board::from_sfen(&sfen);
         samples.push(Sample {
-            input: extract_features(&board),
+            input: extract_features_for(&board, input_dim),
             target,
             score,
             result,
@@ -225,7 +225,7 @@ fn load_samples_with_boards(path: &str, params: &TargetParams) -> Vec<Sample<Boa
 
 /// 親局面からランダムな合法手を1つ指した子局面の特徴量と、
 /// 手作り評価の親子評価差（先手視点同士の差）を返す。
-fn random_child(board: &Board, rng: &mut Rng) -> Option<(Vec<u32>, f64)> {
+fn random_child(board: &Board, rng: &mut Rng, input_dim: usize) -> Option<(Vec<u32>, f64)> {
     let mut parent = board.clone();
     let legal = parent.legal_moves();
     if legal.is_empty() {
@@ -235,7 +235,7 @@ fn random_child(board: &Board, rng: &mut Rng) -> Option<(Vec<u32>, f64)> {
     let mut child = parent.clone();
     child.make_move(m);
     let d = (evaluate(&child) - evaluate(&parent)) as f64;
-    Some((extract_features(&child), d))
+    Some((extract_features_for(&child, input_dim), d))
 }
 
 /// 学習中の最良重みの追跡とチェックポイント保存。
@@ -375,16 +375,19 @@ fn run_delta_training(
         .map(|(_, s)| s.clone())
         .collect();
     println!("samples: train={} holdout={}", train.len(), holdout.len());
-    let metrics_of = |net: &Network, samples: &[Sample<Board>]| -> (f64, f64, f64) {
-        let preds: Vec<f64> = samples
-            .iter()
-            .map(|s| net.forward(&extract_features(&s.input)))
-            .collect();
-        aggregate_metrics(samples, &preds, params)
-    };
     let mut network = match init_path {
         "" => Network::new_with_l1(seed, l1),
         path => Network::load(path).expect("初期重みを読み込めません"),
+    };
+    // 特徴抽出は初期重みの特徴量版に合わせる（v2初期重みなら
+    // 持ち駒上限引き上げ＋手番特徴で学習する）。
+    let input_dim = network.input_dim();
+    let metrics_of = |net: &Network, samples: &[Sample<Board>]| -> (f64, f64, f64) {
+        let preds: Vec<f64> = samples
+            .iter()
+            .map(|s| net.forward(&extract_features_for(&s.input, input_dim)))
+            .collect();
+        aggregate_metrics(samples, &preds, params)
     };
     let (train_loss, _, _) = metrics_of(&network, &train);
     let (holdout_loss, hs, hb) = metrics_of(&network, &holdout);
@@ -397,7 +400,7 @@ fn run_delta_training(
         let lr = lr0 * 0.85f64.powi(epoch as i32);
         shuffle(&mut train, &mut rng);
         for (idx, sample) in train.iter().enumerate() {
-            let parent_features = extract_features(&sample.input);
+            let parent_features = extract_features_for(&sample.input, input_dim);
             if params.outcome_lambda > 0.0 {
                 let pred = network.forward(&parent_features);
                 let g = wdl_grad(
@@ -412,7 +415,8 @@ fn run_delta_training(
                 network.train_sample(&parent_features, sample.target, lr);
             }
             let mut crng = Rng::new(seed ^ ((epoch as u64) << 32) ^ (idx as u64));
-            if let Some((child_features, d_pst)) = random_child(&sample.input, &mut crng) {
+            if let Some((child_features, d_pst)) = random_child(&sample.input, &mut crng, input_dim)
+            {
                 network.train_delta_pair(
                     &parent_features,
                     &child_features,
@@ -487,9 +491,16 @@ fn main() {
     }
 
     let mut rng = Rng::new(seed);
+    // 特徴抽出は初期重みの特徴量版に合わせる。初期重みなしはv1。
+    let input_dim = match arg(&args, "--init", "").as_str() {
+        "" => shogi_ai_rs::nnue::INPUT_DIM,
+        init_path => Network::load(init_path)
+            .expect("初期重みを読み込めません")
+            .input_dim(),
+    };
     let mut samples = Vec::new();
     for path in &data_paths {
-        samples.extend(load_samples(path, &params));
+        samples.extend(load_samples(path, &params, input_dim));
     }
     shuffle(&mut samples, &mut rng);
     let holdout: Vec<Sample<Vec<u32>>> = samples.iter().step_by(10).cloned().collect();

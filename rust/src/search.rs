@@ -12,7 +12,10 @@ use crate::board::{
     move_is_promotion, move_to_sq, promote_to, Board, KING, SENTE,
 };
 use crate::evaluate::{evaluate, piece_value};
-use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network};
+use crate::nnue::{
+    hand_feature, hand_feature_v2, hand_order, piece_feature, piece_feature_v2, stm_feature,
+    InferenceNet, Network,
+};
 
 /// 詰みのスコア。これより絶対値が大きい評価値は詰み筋を表す。
 pub const MATE_SCORE: i32 = 1_000_000;
@@ -454,9 +457,25 @@ impl Searcher {
             board.squares[from as usize]
         };
         let king_move = mover.abs() == KING;
+        let v2 = net.is_v2();
+        // 特徴量版に合わせた特徴インデックスの取得。
+        let piece_f = |perspective: i8, king_sq: usize, sq: usize, piece: i8| {
+            if v2 {
+                piece_feature_v2(perspective, king_sq, sq, piece)
+            } else {
+                piece_feature(perspective, king_sq, sq, piece)
+            }
+        };
+        let hand_f = |perspective: i8, is_enemy: bool, order: usize, count: usize| {
+            if v2 {
+                hand_feature_v2(perspective, is_enemy, order, count)
+            } else {
+                hand_feature(perspective, is_enemy, order, count)
+            }
+        };
         // 両視点の更新列を先に集め、使う重み行を先読みしてから
         // まとめて適用する（適用中のメモリ待ちを隠すため）。
-        let mut updates_buf = [[(0usize, 0i32); 5]; 2];
+        let mut updates_buf = [[(0usize, 0i32); 6]; 2];
         let mut updates_len = [0usize; 2];
         for (pi, perspective) in [SENTE, -SENTE].into_iter().enumerate() {
             if king_move && perspective == color {
@@ -465,16 +484,16 @@ impl Searcher {
             let king_sq = board.king_square(perspective);
             // この視点の半分への更新を集め、1パスでまとめて適用
             // する（最大で移動元・取った駒・持ち駒増減2件・
-            // 移動先の5件）。
+            // 移動先・手番特徴の6件）。
             let updates = &mut updates_buf[pi];
             let mut n_updates = 0;
             if !is_drop && !king_move {
-                let f = piece_feature(perspective, king_sq, from as usize, mover);
+                let f = piece_f(perspective, king_sq, from as usize, mover);
                 updates[n_updates] = (f, -1);
                 n_updates += 1;
             }
             if captured != 0 {
-                let f = piece_feature(perspective, king_sq, to, captured);
+                let f = piece_f(perspective, king_sq, to, captured);
                 updates[n_updates] = (f, -1);
                 n_updates += 1;
                 let demoted = demote_to(captured.abs());
@@ -488,11 +507,11 @@ impl Searcher {
                     let pre = board.hands[if color == SENTE { 0 } else { 1 }]
                         [hand_index(base) as usize] as usize;
                     if pre >= 1 {
-                        let f = hand_feature(perspective, is_enemy, order, pre);
+                        let f = hand_f(perspective, is_enemy, order, pre);
                         updates[n_updates] = (f, -1);
                         n_updates += 1;
                     }
-                    let f = hand_feature(perspective, is_enemy, order, pre + 1);
+                    let f = hand_f(perspective, is_enemy, order, pre + 1);
                     updates[n_updates] = (f, 1);
                     n_updates += 1;
                 }
@@ -503,11 +522,11 @@ impl Searcher {
                     let is_enemy = color != perspective;
                     let pre = board.hands[if color == SENTE { 0 } else { 1 }]
                         [hand_index(base) as usize] as usize;
-                    let f = hand_feature(perspective, is_enemy, order, pre);
+                    let f = hand_f(perspective, is_enemy, order, pre);
                     updates[n_updates] = (f, -1);
                     n_updates += 1;
                     if pre >= 2 {
-                        let f = hand_feature(perspective, is_enemy, order, pre - 1);
+                        let f = hand_f(perspective, is_enemy, order, pre - 1);
                         updates[n_updates] = (f, 1);
                         n_updates += 1;
                     }
@@ -519,8 +538,17 @@ impl Searcher {
                 } else {
                     mover
                 };
-                let f = piece_feature(perspective, king_sq, to, placed);
+                let f = piece_f(perspective, king_sq, to, placed);
                 updates[n_updates] = (f, 1);
+                n_updates += 1;
+            }
+            if v2 {
+                // 手番特徴は着手で反転する。指した側の視点では
+                // 有効だったものが消え、相手の視点で有効になる。
+                // 玉が動いた視点は refresh で再計算されるため
+                // ここには来ない（上の continue）。
+                let sign = if perspective == color { -1 } else { 1 };
+                updates[n_updates] = (stm_feature(perspective), sign);
                 n_updates += 1;
             }
             updates_len[pi] = n_updates;
@@ -546,11 +574,21 @@ impl Searcher {
         self.acc_stack.push(acc);
     }
 
-    /// アキュムレータを維持しながらヌルムーブする（特徴は不変）。
+    /// アキュムレータを維持しながらヌルムーブする。
+    ///
+    /// 盤面の特徴は不変だが、特徴量版v2では手番特徴が両視点で
+    /// 反転するため、その分だけ差分更新する。
     fn do_null(&mut self, board: &mut Board) {
+        let color = board.turn;
         board.make_null_move();
-        if let Evaluator::Nnue(_) = self.evaluator {
-            let top = self.acc_clone_top();
+        if matches!(self.evaluator, Evaluator::Nnue(_)) {
+            let mut top = self.acc_clone_top();
+            if let Evaluator::Nnue(net) = &self.evaluator {
+                if net.is_v2() {
+                    net.acc_add_q(&mut top, stm_feature(color), -1);
+                    net.acc_add_q(&mut top, stm_feature(-color), 1);
+                }
+            }
             self.acc_stack.push(top);
         }
     }
@@ -1649,6 +1687,49 @@ mod tests {
     #[test]
     fn tt_empty_entry_has_negative_depth() {
         assert_eq!(TTEntry::EMPTY.depth, -1);
+    }
+
+    // why: 特徴量版v2では手番特徴が着手・ヌルムーブのたびに
+    // 両視点で反転し、持ち駒も従来上限超の枚数を区別する。
+    // 差分更新がこれらを取りこぼすと探索中の評価が静かに壊れる
+    // ため、v2ネットでランダム対局とヌルムーブを混ぜ、全計算と
+    // の一致を固定する。
+    #[test]
+    fn accumulator_v2_matches_full_recompute() {
+        use crate::nnue::{Network, Rng};
+        let net = InferenceNet::from_network(&Network::new(1).expand_to_v2());
+        let mut searcher = Searcher::default();
+        searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(
+            &Network::new(1).expand_to_v2(),
+        ))));
+        let mut board = Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b 4G6P2S2LP2p 1");
+        searcher.acc_stack.push(net.accumulate_q(&board));
+        let check = |searcher: &Searcher, board: &Board| {
+            assert_eq!(searcher.acc_stack.last().unwrap(), &net.accumulate_q(board));
+        };
+        check(&searcher, &board);
+        // ヌルムーブでも手番特徴は反転する。
+        searcher.do_null(&mut board);
+        check(&searcher, &board);
+        searcher.undo_move(&mut board);
+        check(&searcher, &board);
+        let mut rng = Rng::new(43);
+        let mut played = Vec::new();
+        for _ in 0..120 {
+            let legal = board.legal_moves();
+            if legal.is_empty() {
+                break;
+            }
+            let m = legal[rng.below(legal.len())];
+            searcher.do_move(&mut board, m);
+            played.push(m);
+            check(&searcher, &board);
+        }
+        while played.pop().is_some() {
+            searcher.undo_move(&mut board);
+            check(&searcher, &board);
+        }
+        assert_eq!(searcher.acc_stack.len(), 1);
     }
 
     // why: NNUEの差分アキュムレータが、全計算したアキュムレータと
