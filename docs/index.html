@@ -125,14 +125,14 @@
   <div class="strip">
     <span><span class="dot"></span><b>Lishogi ボット稼働中</b> — rated・realTime のチャレンジ待ち</span>
     <span>公開リポジトリ: <a href="https://github.com/oki2a24/shogi-ai-muse" target="_blank" rel="noopener">oki2a24/shogi-ai-muse</a></span>
-    <span>スナップショット: <b>2026年12月12日</b>時点（ラウンド33 / EXP-0042 まで）</span>
+    <span>スナップショット: <b>2026年12月13日</b>時点（ラウンド34 / EXP-0043 まで）</span>
   </div>
 
   <!-- HERO: current strongest -->
   <div class="hero">
     <div class="hero-main">
       <h1>現在の最強は <span class="lv">Lv13</span> —<br>幅256の量子化NNUE</h1>
-      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。ラウンド33では、500万局面コーパスに実際の対局勝敗を復元し、教師スコアと勝敗を勝率空間で混ぜた <b>WDL 損失（λ=1/3）</b>で Lv12 重みから再学習した重みが SPRT 本判定で H1 に到達し、<b>Lv13</b> として新しい最強になりました（EXP-0042）。推論コストは不変のまま、<b>実際の勝敗という新しい情報源</b>が効いたことが分かりました。</p>
+      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。ラウンド33では、500万局面コーパスに実際の対局勝敗を復元し、教師スコアと勝敗を勝率空間で混ぜた <b>WDL 損失（λ=1/3）</b>で Lv12 重みから再学習した重みが SPRT 本判定で H1 に到達し、<b>Lv13</b> として新しい最強になりました（EXP-0042）。推論コストは不変のまま、<b>実際の勝敗という新しい情報源</b>が効いたことが分かりました。ラウンド34では未使用局面から新規500万局面を選別し、Lv13教師でリラベルして世代反復を試みましたが、SPRT上限1,000局でUNDECIDED（推定+15 Elo）となり棄却しました（EXP-0043）。最強はLv13のままです。</p>
       <dl class="hero-facts">
         <div><dt>評価器</dt><dd>量子化 NNUE <small>（L1幅 256）</small></dd></div>
         <div><dt>採用</dt><dd>2026-12-12 <small>EXP-0042</small></dd></div>
@@ -180,6 +180,7 @@
       <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
     </div>
     <div class="exp-list" id="expList">
+      <article class="exp" data-kind="reject"><div class="id">EXP-0043<small>2026-12-13</small></div><div class="exp-body"><h3>ラウンド34：世代反復（Lv13教師・新規500万局面）</h3><p>未使用の自己対局局面から、round29の500万と重複しない<b>新規500万局面</b>を選別し（読み飛ばし区間のSFEN列が完全一致、勝敗分布は先手勝ち50.24%）、Macのmuseアカウントで<b>Lv13教師・30kノード</b>のリラベルを4シャード並列で実行しました（約17.5時間）。勝敗を結合（結合率100%）し、scale再較正（最適1375、平坦域のため1400維持）のうえWDL学習（λ=1/3）でLv13重みから再学習。WDL holdout損失は<b>0.0279 → 0.0270</b>（epoch 5が最良）。選別（固定60kノード×20局）は<b>11勝1分8敗</b>で通過しましたが、SPRT本判定（300ms）は上限<b>1,000局</b>で<b>UNDECIDED</b>（<b>514勝14分472敗</b>、LLR <b>-0.847</b>、Elo推定<b>+15</b>、95%CI <b>-7〜+36</b>）となり手続きどおり<b>棄却</b>しました。教師更新と局面の新規化だけでは+35 Elo級に届かず、世代fine-tuneの利得逓減が再確認されました。<b>最強構成はLv13のまま変更なし</b>です。</p></div><span class="badge reject">棄却</span></article>
       <article class="exp" data-kind="adopt"><div class="id">EXP-0042<small>2026-12-12</small></div><div class="exp-body"><h3>ラウンド33：勝敗混合（WDL）学習 → Lv13</h3><p>500万局面コーパスの勝敗を、自己対局コーパスから SFEN 結合で復元しました（選択列が <b>5,000,000件完全一致</b>、結合率100%）。較正曲線の実測から勝率変換の <b>scale=1400</b> を決め、教師スコア2/3＋勝敗1/3の <b>WDL 損失</b>（λ=1/3、sigmoid 空間MSE）で Lv12 重みから再学習しました。WDL holdout 損失は <b>0.0280 → 0.0271</b>（epoch 5 が最良）、スコアのみ損失は <b>1.7598 → 2.0746</b> と悪化し、Brier は <b>0.2095 → 0.2057</b> と改善。選別（固定60kノード×20局）は <b>13–7</b> で通過し、SPRT 本判定（300ms）は <b>739局・397勝11分331敗</b>、LLR <b>+2.949</b> で H1 に到達。<b>Lv13 として採用</b>しました（Elo 推定 <b>+31</b>、95%CI <b>+6〜+56</b>、コミット <code>df323a7</code>）。推論コストは同等（平均ノード 候補 <b>52,736</b> 対 Lv12 <b>55,197</b>）で、教師より弱い自己対局の勝敗でも新しい情報源として効いたことが分かりました。</p></div><span class="badge adopt">採用 → Lv13</span></article>
       <article class="exp" data-kind="adopt"><div class="id">EXP-0041<small>2026-12-11</small></div><div class="exp-body"><h3>ラウンド32 フェーズA：幅256で500万局面再学習 → Lv12</h3><p>幅は256のまま、<b>Lv11 が30kノードでラベル付けした500万局面コーパス</b>で再学習した重みを判定しました。学習前の確認では評価スケールのずれは実質なし（<b>label = 1.022×static + 10.6</b>、相関 <b>0.943</b>、最適ゲインでも MSE 改善は <b>0.35%</b> のみ）で、学習レシピにも明らかな欠陥はありませんでした。holdout は <b>1.9177 → 1.8930 → 1.8272 → 1.7901 → 1.7783 → 1.7598</b>（epoch 5 が最良）。選別（固定60kノード×20局）は <b>14–6</b> で通過し、SPRT 本判定（300ms）は <b>653局・353勝9分291敗</b>、LLR <b>+2.979</b> で H1 に到達。<b>Lv12 として採用</b>しました（Elo 推定 <b>+33</b>、95%CI <b>+6〜+60</b>、コミット <code>8485bdf</code>）。結論として、EXP-0037（幅512＋500万局面）の棄却要因はデータではなく<b>幅512の推論コスト</b>だったことが帰属分離で確定し、<b>データの大規模化は単独でも効いた</b>ことが分かりました。</p></div><span class="badge adopt">採用 → Lv12</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0040<small>2026-12-11</small></div><div class="exp-body"><h3>ラウンド32：幅512重みの再判定</h3><p>フェーズBの高速化でゲートを通過したため、訓練済みの<b>幅512重み</b>を「大きい試み」段で再判定しました。選別（固定60kノード×20局）は <b>11–9</b> で通過しましたが、SPRT 本判定（300ms）は上限 <b>1,000局</b>で <b>UNDECIDED</b>（<b>507勝11分482敗</b>、LLR <b>−2.576</b>、Elo 推定 <b>+9</b>、95%CI <b>−13〜+30</b>）となり<b>棄却</b>しました。平均ノード数は候補 <b>44,766</b> 対 Lv11 <b>53,644</b>（<b>83.4%</b>）で、幅512の推論コストが依然として重くのしかかっています。</p></div><span class="badge reject">棄却</span></article>
@@ -272,7 +273,7 @@
 
   <footer>
     <span>正本はリポジトリ（コード・docs/history・ADR）にあります。このページはそれを読むための窓です。</span>
-    <span>最終反映: 2026-12-12（EXP-0042 まで）</span>
+    <span>最終反映: 2026-12-13（EXP-0043 まで）</span>
   </footer>
 </div>
 
