@@ -87,6 +87,8 @@
 
 | [EXP-0043](experiments/0043-generational-iteration.md) | 2026-12-13 | rejected | nnue, evaluation, training | ラウンド34（世代反復）： 未使用局面から新規500万を選別（round29と重複なし・列一致検証）し、MacのmuseアカウントでLv13教師リラベル（約17.5時間）＋勝敗結合、WDL学習でLv13初期値からfine-tune。選別11勝1分8敗、SPRT上限1,000局でUNDECIDED（514勝14分472敗、LLR -0.847、推定+15 Elo）で棄却。教師更新と局面新規化だけでは+35級に届かず、世代fine-tuneの利得逓減を再確認 |
 
+| [EXP-0044](experiments/0044-feature-expansion-v2.md) | 2026-12-13 | rejected | nnue, evaluation, training, features | ラウンド35（特徴量の小拡張）： 持ち駒枚数の区別上限を物理上限まで引き上げ（歩4→18枚等）＋手番特徴を追加した特徴量v2を、Lv13重みの関数保存拡張を初期値に既存500万局面でWDL再学習。選別9勝0分11敗、SPRT 353局でH0到達（168勝6分179敗、LLR -2.947、推定-11 Elo）で棄却しコードも差し戻し。holdoutは前候補より良かったが対局では逆転 |
+
 ## 教訓（lessons）
 
 | ID | 日付 | 状態 | タグ | 要約 |
