@@ -85,6 +85,8 @@
 | [EXP-0041](experiments/0041-width-256-data-5m.md) | 2026-12-11 | kept | nnue, evaluation, training | ラウンド32フェーズA（幅256・5Mコーパス再学習）： 事前確認で評価スケールのずれなし・レシピ欠陥なしを確認し、EXP-0034系レシピのままLv11初期値から5Mコーパスでfine-tune。holdout 1.9177→1.7598。選別14–6、SPRT 653局でH1到達（353勝9分291敗、LLR +2.979、推定+33 Elo）し**Lv12を採用**。EXP-0037の棄却要因はデータでなく幅512の推論コストだったことが帰属分離で確定 |
 | [EXP-0042](experiments/0042-outcome-mixed-training.md) | 2026-12-12 | kept | nnue, evaluation, training | ラウンド33（勝敗混合学習）： round26-macから実勝敗をSFEN結合で復元（500万件完全一致）し、較正からscale=1400を決め、WDL損失（λ=1/3、sigmoid空間MSE）でLv12初期値からfine-tune。選別13–7、SPRT 739局でH1到達（397勝11分331敗、LLR +2.949、推定+31 Elo）し**Lv13を採用**。スコアのみ損失は悪化しBrierは改善、静的指標と強さが逆向きに動いた |
 
+| [EXP-0043](experiments/0043-generational-iteration.md) | 2026-12-13 | rejected | nnue, evaluation, training | ラウンド34（世代反復）： 未使用局面から新規500万を選別（round29と重複なし・列一致検証）し、MacのmuseアカウントでLv13教師リラベル（約17.5時間）＋勝敗結合、WDL学習でLv13初期値からfine-tune。選別11勝1分8敗、SPRT上限1,000局でUNDECIDED（514勝14分472敗、LLR -0.847、推定+15 Elo）で棄却。教師更新と局面新規化だけでは+35級に届かず、世代fine-tuneの利得逓減を再確認 |
+
 ## 教訓（lessons）
 
 | ID | 日付 | 状態 | タグ | 要約 |
