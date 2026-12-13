@@ -1696,11 +1696,21 @@ mod tests {
     // の一致を固定する。
     #[test]
     fn accumulator_v2_matches_full_recompute() {
-        use crate::nnue::{Network, Rng};
-        let net = InferenceNet::from_network(&Network::new(1).expand_to_v2());
+        use crate::nnue::{stm_feature, Network, Rng};
+        // 関数保存拡張では手番特徴行がゼロで、符号の取り違えが
+        // 検出できない（ミューテーション監査で検出漏れになった）。
+        // 手番行に非ゼロの値を入れたv2ネットで検証する。
+        let mut expanded = Network::new(1).expand_to_v2();
+        let mut rng = Rng::new(7);
+        for perspective in [SENTE, -SENTE] {
+            for v in expanded.w1[stm_feature(perspective)].iter_mut() {
+                *v = rng.uniform(0.19);
+            }
+        }
+        let net = InferenceNet::from_network(&expanded);
         let mut searcher = Searcher::default();
         searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(
-            &Network::new(1).expand_to_v2(),
+            &expanded,
         ))));
         let mut board = Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b 4G6P2S2LP2p 1");
         searcher.acc_stack.push(net.accumulate_q(&board));
