@@ -72,6 +72,8 @@ pub struct SearchConfig {
     pub use_see_ordering: bool,
     /// SEEが負の取る手をキラー手・静かな手より後ろに回すか。
     pub demote_losing_captures: bool,
+    /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
+    pub use_root_prev_best: bool,
 }
 
 impl SearchConfig {
@@ -81,6 +83,7 @@ impl SearchConfig {
         use_lmr: false,
         use_see_ordering: false,
         demote_losing_captures: false,
+        use_root_prev_best: false,
     };
 }
 
@@ -273,6 +276,20 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv13.json"),
+    },
+    // Lv14: 探索の小改良（ラウンド36、EXP-0045で判定）。反復深化の
+    // 前深さ最善手をルート手順序付けの先頭に置く。評価器はLv13と
+    // 同じ重み（nnue_weights_lv14.json はLv13重みのコピー）。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
     },
 ];
 
@@ -613,12 +630,14 @@ impl Searcher {
         }
         let mut best_move = Some(legal[0]);
         let mut best_score = -INF;
+        let mut prev_best = None;
         for depth in 1..=max_depth {
-            match self.search_root(board, depth) {
+            match self.search_root(board, depth, prev_best) {
                 Ok((m, score)) => {
                     if m.is_some() {
                         best_move = m;
                         best_score = score;
+                        prev_best = m;
                     }
                     info(&SearchInfo {
                         depth,
@@ -685,18 +704,30 @@ impl Searcher {
         Ok(())
     }
 
+    /// ルート局面の手を探索順に並べる。前深さの最善手を使う設定の
+    /// ときは、それを置換表手と同じ最優先枠に入れる。
+    fn root_moves(&self, board: &mut Board, prev_best: Option<u16>) -> Vec<u16> {
+        let legal = board.legal_moves();
+        let priority = if self.config.use_root_prev_best {
+            prev_best
+        } else {
+            None
+        };
+        self.ordered_moves(board, legal, priority, 0)
+    }
+
     /// ルート局面について深さ depth の探索を行い、最善手と評価値を返す。
     fn search_root(
         &mut self,
         board: &mut Board,
         depth: i32,
+        prev_best: Option<u16>,
     ) -> Result<(Option<u16>, i32), Timeout> {
         let mut alpha = -INF;
         let mut best_move = None;
         let mut best_score = -INF;
         let mut first = true;
-        let legal = board.legal_moves();
-        let moves = self.ordered_moves(board, legal, None, 0);
+        let moves = self.root_moves(board, prev_best);
         for m in moves {
             self.do_move(board, m);
             let result = if first {
@@ -1241,7 +1272,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 13);
+        assert_eq!(difficulty_count(), 14);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1354,6 +1385,27 @@ mod tests {
         let ordered = s1.ordered_moves(&board, moves, None, 0);
         assert_eq!(move_to_usi(ordered[0]), "5e5d");
         assert!(pos(&ordered, "1h1d") < pos(&ordered, "4i4h"));
+    }
+
+    // why: 反復深化では前深さの最善手が次深さでも最善であることが
+    // 多く、ルートで最初に全窓探索するとPVSの剪定が効く。フラグ有効時
+    // のみ前深さ最善手をルート先頭に置き、無効時（既存段階）は
+    // 従来の順序を変えないことを固定する。
+    #[test]
+    fn root_moves_put_prev_best_first_only_when_enabled() {
+        let mut board = Board::from_sfen("k7r/9/9/4r3p/4P4/9/9/8R/4KG3 b - 1");
+        let quiet = board
+            .legal_moves()
+            .into_iter()
+            .find(|m| move_to_usi(*m) == "4i4h")
+            .unwrap();
+        let mut s = Searcher::default();
+        s.config.use_root_prev_best = true;
+        let ordered = s.root_moves(&mut board, Some(quiet));
+        assert_eq!(ordered[0], quiet);
+        s.config.use_root_prev_best = false;
+        let ordered = s.root_moves(&mut board, Some(quiet));
+        assert_ne!(ordered[0], quiet);
     }
 
     // why: キラー手・成り・履歴の加点は、取る手の加点がない手同士の
@@ -1623,7 +1675,9 @@ mod tests {
         let mut searcher = Searcher::default();
         let (m, score) = searcher.search_bestmove(&mut board, 4, None, None);
         assert_eq!(move_to_usi(m.unwrap()), "7g7f");
-        assert_eq!(score, 0);
+        // Lv14のルート手順序付けで探索順が変わり、LMR等の近似により
+        // 浅い探索の評価値は22になる（最善手は不変）。
+        assert_eq!(score, 22);
     }
 
     // why: acc_push_copy が無言で何もしなくなると、ルートの
