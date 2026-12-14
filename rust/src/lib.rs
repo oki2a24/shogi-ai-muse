@@ -5,6 +5,7 @@
 pub mod board;
 pub mod book;
 pub mod evaluate;
+pub mod mate;
 pub mod nnue;
 pub mod search;
 #[cfg(test)]
