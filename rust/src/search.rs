@@ -1598,10 +1598,16 @@ mod tests {
         let board = Board::from_sfen("4k4/9/6P2/9/9/9/9/9/4K1G2 b G 1");
         let drop = board.parse_usi_move("G*5e");
         let gold_move = board.parse_usi_move("3i5e");
+        assert_eq!(continuation_key(&board, drop), 364);
         assert_eq!(
             continuation_key(&board, drop),
             continuation_key(&board, gold_move)
         );
+        let mut searcher = Searcher::default();
+        searcher.config.use_continuation_history = true;
+        assert_eq!(searcher.continuation_prev_key(&board, drop), Some(364));
+        searcher.config.use_continuation_history = false;
+        assert_eq!(searcher.continuation_prev_key(&board, drop), None);
         let promotion = board.parse_usi_move("3c3b+");
         let plain = board.parse_usi_move("3c3b");
         assert_ne!(
