@@ -74,9 +74,6 @@ pub struct SearchConfig {
     pub demote_losing_captures: bool,
     /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
     pub use_root_prev_best: bool,
-    /// 履歴をgravity型（上限へ漸近する減衰更新）で更新し、
-    /// βカット前に試した静かな手へmalusを与えるか。
-    pub use_history_gravity_malus: bool,
 }
 
 impl SearchConfig {
@@ -87,7 +84,6 @@ impl SearchConfig {
         use_see_ordering: false,
         demote_losing_captures: false,
         use_root_prev_best: false,
-        use_history_gravity_malus: false,
     };
 }
 
@@ -294,22 +290,6 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
-    },
-    // Lv15: 探索の小改良（ラウンド37、EXP-0046で判定）。履歴の
-    // 更新をgravity型の減衰更新にし、βカット前に試した静かな手へ
-    // malusを与える。評価器はLv14と同じ重み
-    // （nnue_weights_lv15.json はLv14重みのコピー）。
-    DifficultyLevel {
-        search: SearchConfig {
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
-            use_root_prev_best: true,
-            use_history_gravity_malus: true,
-            ..SearchConfig::BASE
-        },
-        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
     },
 ];
 
@@ -851,8 +831,6 @@ impl Searcher {
         let mut best_move = None;
         let mut first = true;
         let mut move_count = 0;
-        // malus用: βカット前に試した静かな手の記録。
-        let mut tried_quiets: Vec<u16> = Vec::new();
         for m in self.ordered_moves(board, moves, tt_move, ply) {
             move_count += 1;
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
@@ -915,12 +893,9 @@ impl Searcher {
             if alpha >= beta {
                 if !is_capture(board, m) {
                     self.record_killer(ply, m);
-                    self.record_history_cutoff(m, &tried_quiets, depth);
+                    self.history[m as usize] += depth * depth;
                 }
                 break;
-            }
-            if self.should_record_tried_quiet(board, m) {
-                tried_quiets.push(m);
             }
         }
         let flag = if best_score <= alpha_orig {
@@ -1032,30 +1007,6 @@ impl Searcher {
         killers[0] = m;
     }
 
-    /// malus対象として記録すべき手か（gravity＋malus有効時の
-    /// 静かな手だけ）を返す。
-    fn should_record_tried_quiet(&self, board: &Board, m: u16) -> bool {
-        self.config.use_history_gravity_malus && !is_capture(board, m)
-    }
-
-    /// βカットを起こした静かな手の履歴を更新する。
-    ///
-    /// gravity＋malus有効時は、カットした手に +depth²、先に試した
-    /// 静かな手に -depth² をgravity型で適用する。無効時は従来どおり
-    /// カットした手へ depth² を単純加算する。
-    fn record_history_cutoff(&mut self, m: u16, tried_quiets: &[u16], depth: i32) {
-        let bonus = depth * depth;
-        if self.config.use_history_gravity_malus {
-            self.history[m as usize] = history_gravity_update(self.history[m as usize], bonus);
-            for q in tried_quiets {
-                self.history[*q as usize] =
-                    history_gravity_update(self.history[*q as usize], -bonus);
-            }
-        } else {
-            self.history[m as usize] += bonus;
-        }
-    }
-
     /// 置換表の手、取る手、キラー手、履歴の順に手を優先付けする。
     fn ordered_moves(
         &self,
@@ -1144,16 +1095,6 @@ fn tt_probe_value(value: i32, ply: i32) -> i32 {
     } else {
         value
     }
-}
-
-/// 履歴値の上限（gravity更新の漸近先）。
-const HISTORY_MAX: i32 = 16384;
-
-/// gravity型の履歴更新。bonus の符号で加点・malusの両方に使い、
-/// 値は ±HISTORY_MAX へ漸近して飽和しない。現在値が上限に近い
-/// ほど同じ bonus での増分が小さくなり、古い成功の支配を防ぐ。
-fn history_gravity_update(h: i32, bonus: i32) -> i32 {
-    h + bonus - h * bonus.abs() / HISTORY_MAX
 }
 
 fn is_capture(board: &Board, m: u16) -> bool {
@@ -1331,7 +1272,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 15);
+        assert_eq!(difficulty_count(), 14);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1465,78 +1406,6 @@ mod tests {
         s.config.use_root_prev_best = false;
         let ordered = s.root_moves(&mut board, Some(quiet));
         assert_ne!(ordered[0], quiet);
-    }
-
-    // why: gravity更新は履歴値を上限へ漸近させ、単調増加による
-    // 支配を防ぐことが目的。0からの加点、正の値への加点の減衰、
-    // malus（負のbonus）での減少と下限への漸近を固定する。
-    #[test]
-    fn history_gravity_update_saturates() {
-        assert_eq!(history_gravity_update(0, 100), 100);
-        // 上限付近では同じbonusでも増分が小さくなる。
-        let near_max = history_gravity_update(HISTORY_MAX - 100, 100);
-        assert!((HISTORY_MAX - 99..=HISTORY_MAX).contains(&near_max));
-        // malusは値を下げ、下限付近では減分が小さくなる。
-        assert_eq!(history_gravity_update(0, -100), -100);
-        let near_min = history_gravity_update(-HISTORY_MAX + 100, -100);
-        assert!((-HISTORY_MAX..=-HISTORY_MAX + 99).contains(&near_min));
-        // 繰り返し加点しても上限を超えない。
-        let mut h = 0;
-        for _ in 0..10000 {
-            h = history_gravity_update(h, 400);
-        }
-        assert!(h <= HISTORY_MAX);
-    }
-
-    // why: βカット時の履歴更新は、カットした手への加点と先に試した
-    // 静かな手へのmalusの符号・大きさ（depth²）が本質であり、
-    // gravity有効・無効の両経路を固定する。
-    #[test]
-    fn record_history_cutoff_bonus_and_malus() {
-        let mut s = Searcher::default();
-        s.config.use_history_gravity_malus = true;
-        s.record_history_cutoff(100, &[200, 300], 3);
-        assert_eq!(s.history[100], 9);
-        assert_eq!(s.history[200], -9);
-        assert_eq!(s.history[300], -9);
-        // 無効時は単純加算のみで、malusは付かない。
-        let mut s = Searcher::default();
-        s.config.use_history_gravity_malus = false;
-        s.record_history_cutoff(100, &[200], 3);
-        s.record_history_cutoff(100, &[200], 3);
-        assert_eq!(s.history[100], 18);
-        assert_eq!(s.history[200], 0);
-    }
-
-    // why: malus対象はgravity＋malus有効時の静かな手だけであり、
-    // 取る手や無効時に記録すると履歴が汚れるため固定する。
-    #[test]
-    fn should_record_tried_quiet_only_when_enabled_and_quiet() {
-        // 先手の飛車が後手の歩を取れる局面。
-        let board = Board::from_sfen("4k4/9/9/4p4/9/9/9/4R4/4K4 b - 1");
-        let capture = board.parse_usi_move("5h5d");
-        let quiet = board.parse_usi_move("5h5g");
-        let mut s = Searcher::default();
-        s.config.use_history_gravity_malus = true;
-        assert!(s.should_record_tried_quiet(&board, quiet));
-        assert!(!s.should_record_tried_quiet(&board, capture));
-        s.config.use_history_gravity_malus = false;
-        assert!(!s.should_record_tried_quiet(&board, quiet));
-        assert!(!s.should_record_tried_quiet(&board, capture));
-    }
-
-    // why: Lv15候補はLv14構成にhistory減衰＋malusだけを加えた
-    // 構成であり、既存レベルの再現性を崩さないことを固定する。
-    #[test]
-    fn difficulty_lv15_adds_history_gravity_malus() {
-        assert!(!difficulty_config(14).use_history_gravity_malus);
-        let lv15 = difficulty_config(15);
-        assert!(lv15.use_history_gravity_malus);
-        assert!(lv15.use_root_prev_best);
-        assert_eq!(
-            difficulty_level(15).evaluator,
-            LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json")
-        );
     }
 
     // why: キラー手・成り・履歴の加点は、取る手の加点がない手同士の
@@ -1719,8 +1588,7 @@ mod tests {
         let mut board = Board::from_sfen("4k4/1S4S2/6G2/9/9/9/9/9/4K4 b GS 1");
         let mut searcher = Searcher::default();
         let (m, _score) = searcher.search_bestmove(&mut board, 5, None, None);
-        // 解は G*6c と S*6c の2つある（AGENTS.md）。どちらでもよい。
-        assert!(matches!(move_to_usi(m.unwrap()).as_str(), "G*6c" | "S*6c"));
+        assert_eq!(move_to_usi(m.unwrap()), "G*6c");
     }
 
     // why: 置換表の詰みスコア正規化は、保存と参照で深さを打ち消し
