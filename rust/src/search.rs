@@ -915,17 +915,7 @@ impl Searcher {
             if alpha >= beta {
                 if !is_capture(board, m) {
                     self.record_killer(ply, m);
-                    if self.config.use_history_gravity_malus {
-                        let bonus = depth * depth;
-                        self.history[m as usize] =
-                            history_gravity_update(self.history[m as usize], bonus);
-                        for q in &tried_quiets {
-                            self.history[*q as usize] =
-                                history_gravity_update(self.history[*q as usize], -bonus);
-                        }
-                    } else {
-                        self.history[m as usize] += depth * depth;
-                    }
+                    self.record_history_cutoff(m, &tried_quiets, depth);
                 }
                 break;
             }
@@ -1040,6 +1030,24 @@ impl Searcher {
         }
         killers[1] = killers[0];
         killers[0] = m;
+    }
+
+    /// βカットを起こした静かな手の履歴を更新する。
+    ///
+    /// gravity＋malus有効時は、カットした手に +depth²、先に試した
+    /// 静かな手に -depth² をgravity型で適用する。無効時は従来どおり
+    /// カットした手へ depth² を単純加算する。
+    fn record_history_cutoff(&mut self, m: u16, tried_quiets: &[u16], depth: i32) {
+        let bonus = depth * depth;
+        if self.config.use_history_gravity_malus {
+            self.history[m as usize] = history_gravity_update(self.history[m as usize], bonus);
+            for q in tried_quiets {
+                self.history[*q as usize] =
+                    history_gravity_update(self.history[*q as usize], -bonus);
+            }
+        } else {
+            self.history[m as usize] += bonus;
+        }
     }
 
     /// 置換表の手、取る手、キラー手、履歴の順に手を優先付けする。
@@ -1472,6 +1480,26 @@ mod tests {
             h = history_gravity_update(h, 400);
         }
         assert!(h <= HISTORY_MAX);
+    }
+
+    // why: βカット時の履歴更新は、カットした手への加点と先に試した
+    // 静かな手へのmalusの符号・大きさ（depth²）が本質であり、
+    // gravity有効・無効の両経路を固定する。
+    #[test]
+    fn record_history_cutoff_bonus_and_malus() {
+        let mut s = Searcher::default();
+        s.config.use_history_gravity_malus = true;
+        s.record_history_cutoff(100, &[200, 300], 3);
+        assert_eq!(s.history[100], 9);
+        assert_eq!(s.history[200], -9);
+        assert_eq!(s.history[300], -9);
+        // 無効時は単純加算のみで、malusは付かない。
+        let mut s = Searcher::default();
+        s.config.use_history_gravity_malus = false;
+        s.record_history_cutoff(100, &[200], 3);
+        s.record_history_cutoff(100, &[200], 3);
+        assert_eq!(s.history[100], 18);
+        assert_eq!(s.history[200], 0);
     }
 
     // why: Lv15候補はLv14構成にhistory減衰＋malusだけを加えた
