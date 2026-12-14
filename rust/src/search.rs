@@ -919,7 +919,7 @@ impl Searcher {
                 }
                 break;
             }
-            if self.config.use_history_gravity_malus && !is_capture(board, m) {
+            if self.should_record_tried_quiet(board, m) {
                 tried_quiets.push(m);
             }
         }
@@ -1030,6 +1030,12 @@ impl Searcher {
         }
         killers[1] = killers[0];
         killers[0] = m;
+    }
+
+    /// malus対象として記録すべき手か（gravity＋malus有効時の
+    /// 静かな手だけ）を返す。
+    fn should_record_tried_quiet(&self, board: &Board, m: u16) -> bool {
+        self.config.use_history_gravity_malus && !is_capture(board, m)
     }
 
     /// βカットを起こした静かな手の履歴を更新する。
@@ -1500,6 +1506,23 @@ mod tests {
         s.record_history_cutoff(100, &[200], 3);
         assert_eq!(s.history[100], 18);
         assert_eq!(s.history[200], 0);
+    }
+
+    // why: malus対象はgravity＋malus有効時の静かな手だけであり、
+    // 取る手や無効時に記録すると履歴が汚れるため固定する。
+    #[test]
+    fn should_record_tried_quiet_only_when_enabled_and_quiet() {
+        // 先手の飛車が後手の歩を取れる局面。
+        let board = Board::from_sfen("4k4/9/9/4p4/9/9/9/4R4/4K4 b - 1");
+        let capture = board.parse_usi_move("5h5d");
+        let quiet = board.parse_usi_move("5h5g");
+        let mut s = Searcher::default();
+        s.config.use_history_gravity_malus = true;
+        assert!(s.should_record_tried_quiet(&board, quiet));
+        assert!(!s.should_record_tried_quiet(&board, capture));
+        s.config.use_history_gravity_malus = false;
+        assert!(!s.should_record_tried_quiet(&board, quiet));
+        assert!(!s.should_record_tried_quiet(&board, capture));
     }
 
     // why: Lv15候補はLv14構成にhistory減衰＋malusだけを加えた
