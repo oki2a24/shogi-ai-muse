@@ -92,6 +92,7 @@
 | [EXP-0045](experiments/0045-root-prev-best-ordering.md) | 2026-12-14 | kept | search, ordering, sprt | ラウンド36（小さい試み段の初使用：ルート手順序付け）： 反復深化の前深さ最善手をルート先頭に置く変更をADR-0017小さい改良段で判定。選別9勝0分11敗、一次判定（固定60k）1,580局でH1到達（827勝28分725敗、LLR +2.985、推定+22 Elo）、二次判定（300ms非劣性）220局でH1到達（117勝4分99敗、LLR +2.982）し**Lv14を採用**。同ノードで平均深さ3.21対2.99と機構も観測。小さい採用群の1件目 |
 
 | [EXP-0046](experiments/0046-history-gravity-malus.md) | 2026-12-15 | rejected | search, ordering, sprt | ラウンド37（history減衰＋malus、小さい改良段2件目）： gravity型飽和更新と静かな手へのmalusをADR-0017小さい改良段で判定。選別9勝0分11敗、一次判定（固定60k）上限3,000局でUNDECIDED（1,492勝56分1,452敗、LLR -1.088、推定+5 Elo）で棄却し差し戻し。最強はLv14のまま、小さい採用群は1件のまま。並行の繰り返し判定走査削減はビット正確だが速度改善が測れず不採用 |
+| [EXP-0047](experiments/0047-continuation-history.md) | 2026-12-15 | rejected | search, ordering, sprt, mate | ラウンド38（continuation history、小さい改良段2件目）＋df-pn並行： 直前手×候補手で条件付けた履歴をADR-0017小さい改良段で判定。選別9勝0分11敗、一次判定（固定60k）上限3,000局でUNDECIDED（1,482勝42分1,476敗、LLR -2.572、推定+1 Elo）で棄却し差し戻し。最強はLv14のまま、小さい採用群は1件のまま。並行のdf-pn詰み探索は解析専用道具として採用（対局探索・判定とは分離） |
 
 ## 教訓（lessons）
 
