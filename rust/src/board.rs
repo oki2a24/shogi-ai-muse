@@ -1339,4 +1339,16 @@ mod tests {
         let board = Board::from_sfen("4K4/9/9/9/9/9/gggggg3/1b5b1/1r2k2r1 w - 1");
         assert!(!board.can_declare_nyugyoku());
     }
+
+    // why: 持ち駒の点数（大駒5点）が宣言可否を決める境界があり、
+    // 盤上だけ数えると誤判定になるため。
+    #[test]
+    fn nyugyoku_hand_points_count() {
+        // 敵陣内10枚・盤上10点＋持ち駒2R2B=20点で合計30点、成立。
+        let board = Board::from_sfen("GGGGGGGGG/G3K4/9/9/9/9/9/9/4k4 b 2R2B 1");
+        assert!(board.can_declare_nyugyoku());
+        // 持ち駒が小駒だけ（金4枚=4点）では合計14点で不成立。
+        let board = Board::from_sfen("GGGGGGGGG/G3K4/9/9/9/9/9/9/4k4 b 4G 1");
+        assert!(!board.can_declare_nyugyoku());
+    }
 }

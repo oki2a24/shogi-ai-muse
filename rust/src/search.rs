@@ -2013,4 +2013,35 @@ mod tests {
         assert!(difficulty_config(15).use_correction_history);
         assert_eq!(difficulty_count(), 15);
     }
+
+    // why: 補正量は歩配置表と持ち駒構成表の平均であり、片表だけの
+    // 参照や合成キー化は設計（別表比較）と異なるため固定する。
+    #[test]
+    fn correction_averages_two_tables() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let mut s = Searcher::default();
+        let pawn_idx = (pawn_correction_key(&board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
+        let hand_idx = (hand_correction_key(&board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
+        s.pawn_corr[pawn_idx] = 100;
+        s.hand_corr[hand_idx] = 60;
+        assert_eq!(s.correction(&board), 80);
+        // 既定はLv15（補正有効）なので補正済み静的評価に80が乗る。
+        let raw = board.turn as i32 * s.eval(&board);
+        assert_eq!(s.corrected_static(&board), raw + 80);
+        // 無効化すると生の値に戻る（既存段階の挙動）。
+        s.config.use_correction_history = false;
+        assert_eq!(s.corrected_static(&board), raw);
+    }
+
+    // why: 学習が探索中に実際に表を更新しなければ、補正は永久に
+    // ゼロのまま候補の意味がなくなるため、統合として固定する。
+    #[test]
+    fn correction_learns_during_search() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let mut s = Searcher::default();
+        assert!(s.config.use_correction_history);
+        let _ = s.search_bestmove(&mut board, 5, None, Some(200_000));
+        assert!(s.pawn_corr.iter().any(|&v| v != 0));
+        assert!(s.hand_corr.iter().any(|&v| v != 0));
+    }
 }
