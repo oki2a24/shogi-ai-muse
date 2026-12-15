@@ -484,6 +484,50 @@ impl Board {
     }
 
     /// 指定した側の玉に王手がかかっているかを返す。
+    /// 手番側が入玉宣言勝ち（27点法）を宣言できるか。
+    ///
+    /// 条件: 玉が敵陣（相手側の3段）に入り、王手されておらず、
+    /// 敵陣内の自駒（玉を除く）が10枚以上、持ち点（敵陣内の自駒と
+    /// 持ち駒、大駒5点・小駒1点）が先手28点以上／後手27点以上。
+    /// 探索・USIへの組み込みは別途判断するため、ここでは判定のみ。
+    pub fn can_declare_nyugyoku(&self) -> bool {
+        let color = self.turn;
+        if self.in_check(color) {
+            return false;
+        }
+        let in_camp = |sq: usize| {
+            let y = sq / 9;
+            if color == SENTE {
+                y <= 2
+            } else {
+                y >= 6
+            }
+        };
+        if !in_camp(self.king_square(color)) {
+            return false;
+        }
+        let mut camp_pieces = 0;
+        let mut points = 0;
+        for (sq, &piece) in self.squares.iter().enumerate() {
+            if piece.signum() != color || piece.abs() == KING || !in_camp(sq) {
+                continue;
+            }
+            camp_pieces += 1;
+            points += if matches!(piece.abs(), ROOK | BISHOP | HORSE | DRAGON) {
+                5
+            } else {
+                1
+            };
+        }
+        let hand = &self.hands[if color == SENTE { 0 } else { 1 }];
+        for (idx, &count) in hand.iter().enumerate() {
+            // HAND_TYPES の先頭2種（飛・角）が大駒。
+            points += i32::from(count) * if idx < 2 { 5 } else { 1 };
+        }
+        let threshold = if color == SENTE { 28 } else { 27 };
+        camp_pieces >= 10 && points >= threshold
+    }
+
     pub fn in_check(&self, color: i8) -> bool {
         self.is_attacked(self.king_square(color), -color)
     }
@@ -1261,5 +1305,38 @@ mod tests {
         board.unmake_move();
         assert_eq!(board.hash, h0);
         assert_eq!(board.turn, SENTE);
+    }
+
+    // why: 入玉宣言は条件をすべて満たしたときだけ成立する実戦ルールであり、
+    // 点数・枚数・王手・玉位置の各境界を取り違えると誤宣言になるため。
+    #[test]
+    fn nyugyoku_declaration_conditions() {
+        // 先手: 敵陣内の自駒13枚、点数29（大駒4枚=20点＋金9枚）で成立。
+        let board = Board::from_sfen("1R2K2R1/1B5B1/GGGGGGGGG/9/9/9/9/9/4k4 b - 1");
+        assert!(board.can_declare_nyugyoku());
+        // 点数不足（飛車1枚減で24点）では成立しない。
+        let board = Board::from_sfen("5K2R1/1B5B1/GGGGGGGGG/9/9/9/9/9/4k4 b - 1");
+        assert!(!board.can_declare_nyugyoku());
+        // 枚数不足（敵陣内4枚）では持ち駒で点数が足りても成立しない。
+        let board = Board::from_sfen("1R2K2R1/1B5B1/9/9/9/9/9/9/4k4 b 2R2B 1");
+        assert!(!board.can_declare_nyugyoku());
+        // 王手されている間は成立しない（5iの後手飛車が5bの玉を利かせる）。
+        let board = Board::from_sfen("1R2K2R1/1B5B1/GGGG1GGGG/9/9/9/9/9/4r3k b - 1");
+        assert!(!board.can_declare_nyugyoku());
+        // 玉が敵陣の外（4段目）では成立しない。
+        let board = Board::from_sfen("1R4R2/1B5B1/GGGGGGGGG/4K4/9/9/9/9/4k4 b - 1");
+        assert!(!board.can_declare_nyugyoku());
+    }
+
+    // why: 後手の宣言点数は先手より1点低い27点であり、この非対称を
+    // 取り違えると後手の宣言可否がずれるため。
+    #[test]
+    fn nyugyoku_gote_threshold_is_27() {
+        // 後手: 敵陣（7〜9段目）内の自駒13枚、点数27（大駒4枚＋金7枚）で成立。
+        let board = Board::from_sfen("4K4/9/9/9/9/9/ggggggg2/1b5b1/1r2k2r1 w - 1");
+        assert!(board.can_declare_nyugyoku());
+        // 26点では成立しない。
+        let board = Board::from_sfen("4K4/9/9/9/9/9/gggggg3/1b5b1/1r2k2r1 w - 1");
+        assert!(!board.can_declare_nyugyoku());
     }
 }
