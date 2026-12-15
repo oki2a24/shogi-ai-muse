@@ -26,57 +26,6 @@ struct Timeout;
 const TT_SIZE: usize = 1 << 21;
 const TT_MASK: u64 = (TT_SIZE - 1) as u64;
 
-/// correction historyの1表あたりのエントリ数（手番側ごとに持つ）。
-const CORR_TABLE_SIZE: usize = 1 << 14;
-/// 補正量の上限（cp）。学習の暴走で探索を壊さないためのクランプ。
-const CORR_LIMIT: i32 = 512;
-
-/// 64ビット混合（splitmix64の最終段）。キー生成の共通部品。
-fn corr_mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-/// 盤上の生の歩の配置キー。成り歩と持ち歩は含めない。
-///
-/// 歩配置は陣形の骨格であり、評価誤差の帰属先として安定している
-/// という仮説で使う（ラウンド39）。
-fn pawn_correction_key(board: &Board) -> u64 {
-    let mut key = 0x9e37_79b9_7f4a_7c15u64;
-    for (sq, &piece) in board.squares.iter().enumerate() {
-        if piece.abs() == crate::board::PAWN {
-            let tag = (sq as u64) * 2 + u64::from(piece > 0);
-            key ^= corr_mix(tag.wrapping_add(0x100));
-        }
-    }
-    key
-}
-
-/// 先後双方の持ち駒の枚数構成キー。盤上の配置は含めない。
-///
-/// 持ち駒は攻めの継続性を左右し、歩配置とは別の誤差要因になり得る
-/// という仮説で、歩配置表とは別表にする（ラウンド39）。
-fn hand_correction_key(board: &Board) -> u64 {
-    let mut key = 0xc2b2_ae3d_27d4_eb4fu64;
-    for (side, hand) in board.hands.iter().enumerate() {
-        for (idx, &count) in hand.iter().enumerate() {
-            if count > 0 {
-                let tag = ((side * 7 + idx) as u64) * 32 + u64::from(count);
-                key ^= corr_mix(tag.wrapping_add(0x200));
-            }
-        }
-    }
-    key
-}
-
-/// 補正量の更新。残差（探索値−補正済み静的評価、手番視点）の
-/// 一部をエントリへ寄せ、±CORR_LIMITでクランプする。
-fn correction_update(entry: i32, residual: i32, depth: i32) -> i32 {
-    let step = residual * depth.min(8) / 64;
-    (entry + step).clamp(-CORR_LIMIT, CORR_LIMIT)
-}
-
 #[derive(Clone, Copy)]
 struct TTEntry {
     /// 局面ハッシュ全体。衝突の検出に使う（0は空きを表す）。
@@ -125,8 +74,6 @@ pub struct SearchConfig {
     pub demote_losing_captures: bool,
     /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
     pub use_root_prev_best: bool,
-    /// 静的評価の系統的誤差を歩配置・持ち駒構成の表で補正するか。
-    pub use_correction_history: bool,
 }
 
 impl SearchConfig {
@@ -137,7 +84,6 @@ impl SearchConfig {
         use_see_ordering: false,
         demote_losing_captures: false,
         use_root_prev_best: false,
-        use_correction_history: false,
     };
 }
 
@@ -345,21 +291,6 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
     },
-    // Lv15: correction history候補（ラウンド39、EXP-0048で判定）。
-    // 静的評価の誤差を歩配置と持ち駒構成の別表で学習して補正する。
-    // 評価器はLv14と同じ重み（nnue_weights_lv15.json はLv14重みのコピー）。
-    DifficultyLevel {
-        search: SearchConfig {
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
-            use_root_prev_best: true,
-            use_correction_history: true,
-            ..SearchConfig::BASE
-        },
-        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
-    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -416,10 +347,6 @@ pub struct Searcher {
     tt: Vec<TTEntry>,
     killers: Vec<[u16; 2]>,
     history: Vec<i32>,
-    /// correction historyの歩配置表（手番側×16,384、単位cp）。
-    pawn_corr: Vec<i32>,
-    /// correction historyの持ち駒構成表（手番側×16,384、単位cp）。
-    hand_corr: Vec<i32>,
     /// 探索したノード数（直近の search_bestmove の分）。
     pub nodes: u64,
     deadline: Option<Instant>,
@@ -442,8 +369,6 @@ impl Default for Searcher {
             tt: vec![TTEntry::EMPTY; TT_SIZE],
             killers: Vec::new(),
             history: vec![0; 65536],
-            pawn_corr: vec![0; 2 * CORR_TABLE_SIZE],
-            hand_corr: vec![0; 2 * CORR_TABLE_SIZE],
             nodes: 0,
             deadline: None,
             node_limit: None,
@@ -519,27 +444,6 @@ impl Searcher {
                 None => net.forward_acc_q(&net.accumulate_q(board)).round() as i32,
             },
         }
-    }
-
-    /// 手番視点の補正済み静的評価。correction history無効時は
-    /// 生の静的評価と一致する。補正量は歩配置表と持ち駒構成表の
-    /// 平均で、どちらか一方の特徴変化で参照が切れないようにする。
-    fn corrected_static(&self, board: &Board) -> i32 {
-        let raw = board.turn as i32 * self.eval(board);
-        if !self.config.use_correction_history {
-            return raw;
-        }
-        raw + self.correction(board)
-    }
-
-    /// 現在の局面に対する補正量（手番視点、cp）。
-    fn correction(&self, board: &Board) -> i32 {
-        let side = if board.turn == SENTE { 0 } else { 1 };
-        let pawn_idx = side * CORR_TABLE_SIZE
-            + (pawn_correction_key(board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
-        let hand_idx = side * CORR_TABLE_SIZE
-            + (hand_correction_key(board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
-        (self.pawn_corr[pawn_idx] + self.hand_corr[hand_idx]) / 2
     }
 
     /// アキュムレータを維持しながら着手する。
@@ -905,7 +809,7 @@ impl Searcher {
             && ply > 0
             && depth >= 3
             && beta.abs() < MATE_SCORE - 1000
-            && self.corrected_static(board) >= beta
+            && board.turn as i32 * self.eval(board) >= beta
         {
             let reduction = 2 + depth / 4;
             self.do_null(board);
@@ -1001,23 +905,6 @@ impl Searcher {
         } else {
             0
         };
-        // correction historyの学習: exactな探索結果だけを教師にし、
-        // 王手中・浅い深さ・詰み近傍では学習しない（教師の信頼性）。
-        if self.config.use_correction_history
-            && !in_check_now
-            && depth >= 2
-            && flag == 0
-            && best_score.abs() < MATE_SCORE - 1000
-        {
-            let residual = best_score - self.corrected_static(board);
-            let side = if board.turn == SENTE { 0 } else { 1 };
-            let pawn_idx = side * CORR_TABLE_SIZE
-                + (pawn_correction_key(board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
-            let hand_idx = side * CORR_TABLE_SIZE
-                + (hand_correction_key(board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
-            self.pawn_corr[pawn_idx] = correction_update(self.pawn_corr[pawn_idx], residual, depth);
-            self.hand_corr[hand_idx] = correction_update(self.hand_corr[hand_idx], residual, depth);
-        }
         let slot = &mut self.tt[(board.hash & TT_MASK) as usize];
         if slot.hash != board.hash || depth >= slot.depth {
             *slot = TTEntry {
@@ -1064,7 +951,7 @@ impl Searcher {
             }
             return Ok(best);
         }
-        let stand_pat = self.corrected_static(board);
+        let stand_pat = color as i32 * self.eval(board);
         if stand_pat >= beta {
             return Ok(beta);
         }
@@ -1385,7 +1272,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 15);
+        assert_eq!(difficulty_count(), 14);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1964,84 +1851,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    // why: correction historyの歩配置キーは歩の配置だけに反応し、
-    // 非歩駒の移動では変わらないことが、誤差の帰属先を安定させる前提のため。
-    #[test]
-    fn correction_pawn_key_reacts_only_to_pawns() {
-        let a = Board::from_sfen(STARTPOS_SFEN);
-        let b =
-            Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL w - 1");
-        assert_ne!(pawn_correction_key(&a), pawn_correction_key(&b));
-        // 金を動かしても歩配置キーは変わらない。
-        let c = Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGK1GNL b - 1");
-        assert_eq!(pawn_correction_key(&a), pawn_correction_key(&c));
-        // 持ち歩は歩配置キーに含めない。
-        let d = Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b P 1");
-        assert_eq!(pawn_correction_key(&a), pawn_correction_key(&d));
-    }
-
-    // why: 持ち駒構成キーは先後双方の持ち駒枚数に反応し、盤上の
-    // 配置には反応しないことが、歩配置表との役割分担の前提のため。
-    #[test]
-    fn correction_hand_key_reacts_only_to_hands() {
-        let a = Board::from_sfen(STARTPOS_SFEN);
-        let b = Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b P 1");
-        assert_ne!(hand_correction_key(&a), hand_correction_key(&b));
-        let c = Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b p 1");
-        assert_ne!(hand_correction_key(&b), hand_correction_key(&c));
-    }
-
-    // why: 補正量の更新は誤差の方向へ動き、暴走しないよう
-    // ±512cpで止まることが、探索を壊さないための不変条件のため。
-    #[test]
-    fn correction_update_moves_toward_error_and_clamps() {
-        assert_eq!(correction_update(0, 100, 8), 12);
-        assert_eq!(correction_update(0, -100, 8), -12);
-        assert_eq!(correction_update(500, 10000, 8), 512);
-        assert_eq!(correction_update(-500, -10000, 8), -512);
-        // 残差がなければ動かない。
-        assert_eq!(correction_update(40, 0, 8), 40);
-    }
-
-    // why: correction historyは候補Lv15だけの差分であり、既存段階の
-    // 挙動を変えないことが段階表の凍結原則のため。
-    #[test]
-    fn correction_history_only_in_candidate_level() {
-        assert!(!difficulty_config(14).use_correction_history);
-        assert!(difficulty_config(15).use_correction_history);
-        assert_eq!(difficulty_count(), 15);
-    }
-
-    // why: 補正量は歩配置表と持ち駒構成表の平均であり、片表だけの
-    // 参照や合成キー化は設計（別表比較）と異なるため固定する。
-    #[test]
-    fn correction_averages_two_tables() {
-        let board = Board::from_sfen(STARTPOS_SFEN);
-        let mut s = Searcher::default();
-        let pawn_idx = (pawn_correction_key(&board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
-        let hand_idx = (hand_correction_key(&board) & (CORR_TABLE_SIZE as u64 - 1)) as usize;
-        s.pawn_corr[pawn_idx] = 100;
-        s.hand_corr[hand_idx] = 60;
-        assert_eq!(s.correction(&board), 80);
-        // 既定はLv15（補正有効）なので補正済み静的評価に80が乗る。
-        let raw = board.turn as i32 * s.eval(&board);
-        assert_eq!(s.corrected_static(&board), raw + 80);
-        // 無効化すると生の値に戻る（既存段階の挙動）。
-        s.config.use_correction_history = false;
-        assert_eq!(s.corrected_static(&board), raw);
-    }
-
-    // why: 学習が探索中に実際に表を更新しなければ、補正は永久に
-    // ゼロのまま候補の意味がなくなるため、統合として固定する。
-    #[test]
-    fn correction_learns_during_search() {
-        let mut board = Board::from_sfen(STARTPOS_SFEN);
-        let mut s = Searcher::default();
-        assert!(s.config.use_correction_history);
-        let _ = s.search_bestmove(&mut board, 5, None, Some(200_000));
-        assert!(s.pawn_corr.iter().any(|&v| v != 0));
-        assert!(s.hand_corr.iter().any(|&v| v != 0));
     }
 }
