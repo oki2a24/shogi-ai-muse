@@ -483,7 +483,6 @@ impl Board {
         self.king_sqs[color_index(color)]
     }
 
-    /// 指定した側の玉に王手がかかっているかを返す。
     /// 手番側が入玉宣言勝ち（27点法）を宣言できるか。
     ///
     /// 条件: 玉が敵陣（相手側の3段）に入り、王手されておらず、
@@ -528,6 +527,7 @@ impl Board {
         camp_pieces >= 10 && points >= threshold
     }
 
+    /// 指定した側の玉に王手がかかっているかを返す。
     pub fn in_check(&self, color: i8) -> bool {
         self.is_attacked(self.king_square(color), -color)
     }
