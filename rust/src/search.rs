@@ -18,9 +18,6 @@ use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network
 pub const MATE_SCORE: i32 = 1_000_000;
 const INF: i32 = 10_000_000;
 
-/// continuation historyの索引数。着手後の駒種14種×行き先81マス。
-const CONTINUATION_KEYS: usize = 14 * 81;
-
 /// 探索の制限時間・ノード数に達したことを伝える内部エラー。
 #[derive(Debug)]
 struct Timeout;
@@ -77,8 +74,6 @@ pub struct SearchConfig {
     pub demote_losing_captures: bool,
     /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
     pub use_root_prev_best: bool,
-    /// 直前手との組み合わせで引くcontinuation historyを使うか。
-    pub use_continuation_history: bool,
 }
 
 impl SearchConfig {
@@ -89,7 +84,6 @@ impl SearchConfig {
         use_see_ordering: false,
         demote_losing_captures: false,
         use_root_prev_best: false,
-        use_continuation_history: false,
     };
 }
 
@@ -297,22 +291,6 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
     },
-    // Lv15候補: 探索の小改良（ラウンド38、EXP-0047で判定）。
-    // 直前手との組み合わせで引くcontinuation historyを手順序付けに
-    // 加える。評価器はLv14と同じ重み（nnue_weights_lv15.json は
-    // Lv14重みのコピー）。
-    DifficultyLevel {
-        search: SearchConfig {
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
-            use_root_prev_best: true,
-            use_continuation_history: true,
-            ..SearchConfig::BASE
-        },
-        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
-    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -369,8 +347,6 @@ pub struct Searcher {
     tt: Vec<TTEntry>,
     killers: Vec<[u16; 2]>,
     history: Vec<i32>,
-    /// 直前手キー×候補手キーで引くcontinuation history。
-    continuation_history: Vec<i32>,
     /// 探索したノード数（直近の search_bestmove の分）。
     pub nodes: u64,
     deadline: Option<Instant>,
@@ -393,7 +369,6 @@ impl Default for Searcher {
             tt: vec![TTEntry::EMPTY; TT_SIZE],
             killers: Vec::new(),
             history: vec![0; 65536],
-            continuation_history: vec![0; CONTINUATION_KEYS * CONTINUATION_KEYS],
             nodes: 0,
             deadline: None,
             node_limit: None,
@@ -738,7 +713,7 @@ impl Searcher {
         } else {
             None
         };
-        self.ordered_moves(board, legal, priority, 0, None)
+        self.ordered_moves(board, legal, priority, 0)
     }
 
     /// ルート局面について深さ depth の探索を行い、最善手と評価値を返す。
@@ -754,24 +729,15 @@ impl Searcher {
         let mut first = true;
         let moves = self.root_moves(board, prev_best);
         for m in moves {
-            let child_prev_key = self.continuation_prev_key(board, m);
             self.do_move(board, m);
             let result = if first {
                 first = false;
-                self.negamax(board, depth - 1, -INF, -alpha, 1, true, child_prev_key)
+                self.negamax(board, depth - 1, -INF, -alpha, 1, true)
                     .map(|s| -s)
             } else {
-                match self.negamax(
-                    board,
-                    depth - 1,
-                    -alpha - 1,
-                    -alpha,
-                    1,
-                    true,
-                    child_prev_key,
-                ) {
+                match self.negamax(board, depth - 1, -alpha - 1, -alpha, 1, true) {
                     Ok(s) if -s > alpha => self
-                        .negamax(board, depth - 1, -INF, -alpha, 1, true, child_prev_key)
+                        .negamax(board, depth - 1, -INF, -alpha, 1, true)
                         .map(|s| -s),
                     other => other.map(|s| -s),
                 }
@@ -792,9 +758,6 @@ impl Searcher {
     /// αβ剪定付きネガマックス探索。手番視点の評価値を返す。
     ///
     /// allow_null が真で条件を満たせば、ヌルムーブ剪定も行う。
-    // 引数は探索状態そのもので、構造体へ束ねると再帰のたびに
-    // 組み立て直しが要るため、個別引数のままにする。
-    #[allow(clippy::too_many_arguments)]
     fn negamax(
         &mut self,
         board: &mut Board,
@@ -803,14 +766,13 @@ impl Searcher {
         beta: i32,
         ply: i32,
         allow_null: bool,
-        prev_key: Option<usize>,
     ) -> Result<i32, Timeout> {
         self.check_limit()?;
         if ply > 0 && board.history.iter().filter(|&&h| h == board.hash).count() >= 2 {
             return Ok(0);
         }
         if depth <= 0 {
-            return self.quiescence(board, alpha, beta, ply, prev_key);
+            return self.quiescence(board, alpha, beta, ply);
         }
         let mut tt_move = None;
         let slot = &self.tt[(board.hash & TT_MASK) as usize];
@@ -858,7 +820,6 @@ impl Searcher {
                 -beta + 1,
                 ply + 1,
                 false,
-                None,
             );
             self.undo_move(board);
             if -result? >= beta {
@@ -870,7 +831,7 @@ impl Searcher {
         let mut best_move = None;
         let mut first = true;
         let mut move_count = 0;
-        for m in self.ordered_moves(board, moves, tt_move, ply, prev_key) {
+        for m in self.ordered_moves(board, moves, tt_move, ply) {
             move_count += 1;
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
             // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
@@ -883,53 +844,20 @@ impl Searcher {
                 && !is_capture(board, m)
                 && !move_is_promotion(m)
                 && !move_is_drop(m);
-            let child_prev_key = self.continuation_prev_key(board, m);
             self.do_move(board, m);
             let result = if first {
                 first = false;
-                self.negamax(
-                    board,
-                    depth - 1,
-                    -beta,
-                    -alpha,
-                    ply + 1,
-                    true,
-                    child_prev_key,
-                )
-                .map(|s| -s)
+                self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
+                    .map(|s| -s)
             } else if reduce {
-                match self.negamax(
-                    board,
-                    depth - 2,
-                    -alpha - 1,
-                    -alpha,
-                    ply + 1,
-                    true,
-                    child_prev_key,
-                ) {
+                match self.negamax(board, depth - 2, -alpha - 1, -alpha, ply + 1, true) {
                     Ok(s) if -s > alpha => {
-                        match self.negamax(
-                            board,
-                            depth - 1,
-                            -alpha - 1,
-                            -alpha,
-                            ply + 1,
-                            true,
-                            child_prev_key,
-                        ) {
+                        match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true) {
                             Ok(s2) => {
                                 let s2 = -s2;
                                 if alpha < s2 && s2 < beta {
-                                    self.negamax(
-                                        board,
-                                        depth - 1,
-                                        -beta,
-                                        -alpha,
-                                        ply + 1,
-                                        true,
-                                        child_prev_key,
-                                    )
-                                    .map(|s3| -s3)
+                                    self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
+                                        .map(|s3| -s3)
                                 } else {
                                     Ok(s2)
                                 }
@@ -940,28 +868,12 @@ impl Searcher {
                     other => other.map(|s| -s),
                 }
             } else {
-                match self.negamax(
-                    board,
-                    depth - 1,
-                    -alpha - 1,
-                    -alpha,
-                    ply + 1,
-                    true,
-                    child_prev_key,
-                ) {
+                match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true) {
                     Ok(s) => {
                         let s = -s;
                         if alpha < s && s < beta {
-                            self.negamax(
-                                board,
-                                depth - 1,
-                                -beta,
-                                -alpha,
-                                ply + 1,
-                                true,
-                                child_prev_key,
-                            )
-                            .map(|s2| -s2)
+                            self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
+                                .map(|s2| -s2)
                         } else {
                             Ok(s)
                         }
@@ -981,8 +893,8 @@ impl Searcher {
             if alpha >= beta {
                 if !is_capture(board, m) {
                     self.record_killer(ply, m);
+                    self.history[m as usize] += depth * depth;
                 }
-                self.record_history_cutoff(board, prev_key, m, depth);
                 break;
             }
         }
@@ -1013,7 +925,6 @@ impl Searcher {
         mut alpha: i32,
         beta: i32,
         ply: i32,
-        prev_key: Option<usize>,
     ) -> Result<i32, Timeout> {
         self.check_limit()?;
         let color = board.turn;
@@ -1023,10 +934,9 @@ impl Searcher {
                 return Ok(-MATE_SCORE + ply);
             }
             let mut best = -INF;
-            for m in self.ordered_moves(board, moves, None, ply, prev_key) {
-                let child_prev_key = self.continuation_prev_key(board, m);
+            for m in self.ordered_moves(board, moves, None, ply) {
                 self.do_move(board, m);
-                let result = self.quiescence(board, -beta, -alpha, ply + 1, child_prev_key);
+                let result = self.quiescence(board, -beta, -alpha, ply + 1);
                 self.undo_move(board);
                 let score = -result?;
                 if score > best {
@@ -1055,20 +965,19 @@ impl Searcher {
             .into_iter()
             .filter(|&m| !move_is_drop(m) && board.squares[move_to_sq(m)] != 0)
             .collect();
-        for m in self.ordered_moves(board, captures, None, ply, prev_key) {
+        for m in self.ordered_moves(board, captures, None, ply) {
             if !move_is_promotion(m) {
                 let victim = board.squares[move_to_sq(m)];
                 if stand_pat + piece_value(victim.abs()) + 200 <= alpha {
                     continue;
                 }
             }
-            let child_prev_key = self.continuation_prev_key(board, m);
             self.do_move(board, m);
             if board.is_attacked(board.king_square(color), -color) {
                 self.undo_move(board);
                 continue;
             }
-            let result = self.quiescence(board, -beta, -alpha, ply + 1, child_prev_key);
+            let result = self.quiescence(board, -beta, -alpha, ply + 1);
             self.undo_move(board);
             let score = -result?;
             if score > best {
@@ -1082,39 +991,6 @@ impl Searcher {
             }
         }
         Ok(best)
-    }
-
-    /// 次局面で使う直前手キーを返す。continuation historyが
-    /// 無効な段階では、表を引かないことをNoneで表す。
-    fn continuation_prev_key(&self, board: &Board, m: u16) -> Option<usize> {
-        if self.config.use_continuation_history {
-            Some(continuation_key(board, m))
-        } else {
-            None
-        }
-    }
-
-    /// βカットを起こした手の履歴を記録する。取る手は対象外で、
-    /// 静かな手には既存historyと、直前手がある場合の
-    /// continuation historyへ同じ量を加える。
-    fn record_history_cutoff(
-        &mut self,
-        board: &Board,
-        prev_key: Option<usize>,
-        m: u16,
-        depth: i32,
-    ) {
-        if is_capture(board, m) {
-            return;
-        }
-        let bonus = depth * depth;
-        self.history[m as usize] += bonus;
-        if self.config.use_continuation_history {
-            if let Some(prev_key) = prev_key {
-                self.continuation_history
-                    [prev_key * CONTINUATION_KEYS + continuation_key(board, m)] += bonus;
-            }
-        }
     }
 
     /// βカットを起こした静かな手を、その深さのキラー手として記録する。
@@ -1138,7 +1014,6 @@ impl Searcher {
         mut moves: Vec<u16>,
         tt_move: Option<u16>,
         ply: i32,
-        prev_key: Option<usize>,
     ) -> Vec<u16> {
         let killers: [u16; 2] = if ply >= 0 && (ply as usize) < self.killers.len() {
             self.killers[ply as usize]
@@ -1187,13 +1062,6 @@ impl Searcher {
                     score += 100_000;
                 }
                 score += history[m as usize] as i64;
-                if self.config.use_continuation_history && !is_capture(board, m) {
-                    if let Some(prev_key) = prev_key {
-                        score += self.continuation_history
-                            [prev_key * CONTINUATION_KEYS + continuation_key(board, m)]
-                            as i64;
-                    }
-                }
                 (score, m)
             })
             .collect();
@@ -1227,24 +1095,6 @@ fn tt_probe_value(value: i32, ply: i32) -> i32 {
     } else {
         value
     }
-}
-
-/// 手をcontinuation historyの索引へ変換する。
-///
-/// 着手後の駒種（成る手は成り後、打ち手は打つ駒種）と行き先で
-/// 引くため、打ち駒と盤上の移動を同じ索引で扱える。
-fn continuation_key(board: &Board, m: u16) -> usize {
-    let piece_type = if move_is_drop(m) {
-        move_drop_type(m)
-    } else {
-        let mover = board.squares[move_from_sq(m) as usize].abs();
-        if move_is_promotion(m) {
-            promote_to(mover)
-        } else {
-            mover
-        }
-    };
-    (piece_type as usize - 1) * 81 + move_to_sq(m)
 }
 
 fn is_capture(board: &Board, m: u16) -> bool {
@@ -1422,7 +1272,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 15);
+        assert_eq!(difficulty_count(), 14);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1526,13 +1376,13 @@ mod tests {
         };
         // Lv5（既定）: 得な取る手が先頭、損な取る手は静かな手より後ろ
         let s = Searcher::default();
-        let ordered = s.ordered_moves(&board, moves.clone(), None, 0, None);
+        let ordered = s.ordered_moves(&board, moves.clone(), None, 0);
         assert_eq!(move_to_usi(ordered[0]), "5e5d");
         assert!(pos(&ordered, "1h1d") > pos(&ordered, "4i4h"));
         // Lv1: 損な取る手でも MVV-LVA の加点で静かな手より前に出る
         let mut s1 = Searcher::default();
         s1.apply_difficulty(1);
-        let ordered = s1.ordered_moves(&board, moves, None, 0, None);
+        let ordered = s1.ordered_moves(&board, moves, None, 0);
         assert_eq!(move_to_usi(ordered[0]), "5e5d");
         assert!(pos(&ordered, "1h1d") < pos(&ordered, "4i4h"));
     }
@@ -1580,114 +1430,8 @@ mod tests {
         s.record_killer(0, killer2);
         s.record_killer(0, killer1);
         s.history[hist as usize] = 5000;
-        let ordered = s.ordered_moves(
-            &board,
-            vec![plain, hist, promo, killer2, killer1],
-            None,
-            0,
-            None,
-        );
+        let ordered = s.ordered_moves(&board, vec![plain, hist, promo, killer2, killer1], None, 0);
         assert_eq!(ordered, vec![killer1, killer2, promo, hist, plain]);
-    }
-
-    // why: continuation historyの索引は、打ち駒も盤上の移動も
-    // 「着手後の駒種×行き先」で同じ扱いにし、成る手は成り後の
-    // 駒種で引く。索引の取り違えは条件付けそのものを壊すため固定する。
-    #[test]
-    fn continuation_key_uses_resulting_piece_and_destination() {
-        let board = Board::from_sfen("4k4/9/6P2/9/9/9/9/9/4K1G2 b G 1");
-        let drop = board.parse_usi_move("G*5e");
-        let gold_move = board.parse_usi_move("3i5e");
-        assert_eq!(continuation_key(&board, drop), 364);
-        assert_eq!(
-            continuation_key(&board, drop),
-            continuation_key(&board, gold_move)
-        );
-        let mut searcher = Searcher::default();
-        searcher.config.use_continuation_history = true;
-        assert_eq!(searcher.continuation_prev_key(&board, drop), Some(364));
-        searcher.config.use_continuation_history = false;
-        assert_eq!(searcher.continuation_prev_key(&board, drop), None);
-        let promotion = board.parse_usi_move("3c3b+");
-        let plain = board.parse_usi_move("3c3b");
-        assert_ne!(
-            continuation_key(&board, promotion),
-            continuation_key(&board, plain)
-        );
-    }
-
-    // why: βカット時の更新は、直前手がある静かな手だけに
-    // depth²を加え、取る手と直前手なしではcontinuation表を
-    // 変えてはならない。既存historyの更新量も同時に固定する。
-    #[test]
-    fn record_history_cutoff_updates_continuation_for_quiet_move() {
-        let board = Board::from_sfen("4k4/9/9/4p4/4P4/9/9/9/4K4 b - 1");
-        let quiet = board.parse_usi_move("5i5h");
-        let capture = board.parse_usi_move("5e5d");
-        let prev_key = 123;
-        let mut s = Searcher::default();
-        s.config.use_continuation_history = true;
-        s.record_history_cutoff(&board, Some(prev_key), quiet, 3);
-        assert_eq!(s.history[quiet as usize], 9);
-        assert_eq!(
-            s.continuation_history[prev_key * CONTINUATION_KEYS + continuation_key(&board, quiet)],
-            9
-        );
-        s.record_history_cutoff(&board, Some(prev_key), capture, 3);
-        assert_eq!(s.history[capture as usize], 0);
-        assert_eq!(
-            s.continuation_history
-                [prev_key * CONTINUATION_KEYS + continuation_key(&board, capture)],
-            0
-        );
-        let mut s = Searcher::default();
-        s.config.use_continuation_history = true;
-        s.record_history_cutoff(&board, None, quiet, 3);
-        assert!(s.continuation_history.iter().all(|&v| v == 0));
-    }
-
-    // why: continuation得点は、フラグ有効で直前手キーがある場合だけ
-    // 静かな手の順序へ効かなければならない。既存段階とルート局面の
-    // 順序を変えないための境界である。
-    #[test]
-    fn ordered_moves_use_continuation_only_when_enabled_with_prev() {
-        let mut board = Board::from_sfen(STARTPOS_SFEN);
-        let first = board.parse_usi_move("7g7f");
-        let second = board.parse_usi_move("2g2f");
-        let prev_key = 456;
-        let mut s = Searcher::default();
-        s.config.use_continuation_history = true;
-        s.continuation_history[prev_key * CONTINUATION_KEYS + continuation_key(&board, second)] =
-            5000;
-        let ordered = s.ordered_moves(&board, vec![first, second], None, 1, Some(prev_key));
-        assert_eq!(ordered[0], second);
-        let ordered = s.ordered_moves(&board, vec![first, second], None, 1, None);
-        assert_eq!(ordered[0], first);
-        s.config.use_continuation_history = false;
-        let ordered = s.ordered_moves(&board, vec![first, second], None, 1, Some(prev_key));
-        assert_eq!(ordered[0], first);
-        let _ = &mut board;
-    }
-
-    // why: Lv15候補はLv14構成へcontinuation historyだけを加えた
-    // 構成でなければならない。差分が増えると判定の帰属が崩れる。
-    #[test]
-    fn difficulty_lv15_adds_only_continuation_history() {
-        let lv14 = difficulty_config(14);
-        let lv15 = difficulty_config(15);
-        assert!(!lv14.use_continuation_history);
-        assert!(lv15.use_continuation_history);
-        assert_eq!(
-            SearchConfig {
-                use_continuation_history: false,
-                ..lv15
-            },
-            lv14
-        );
-        assert_eq!(
-            difficulty_level(15).evaluator,
-            LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json")
-        );
     }
 
     // why: 3段の取り合いでは、利得列を後方へ畳み込む計算が要る。
@@ -2068,7 +1812,7 @@ mod tests {
                 let mut expected = legal.clone();
                 expected.sort_unstable();
                 for (config, searcher) in configs.iter().zip(&searchers) {
-                    let mut ordered = searcher.ordered_moves(board, legal.clone(), None, 0, None);
+                    let mut ordered = searcher.ordered_moves(board, legal.clone(), None, 0);
                     ordered.sort_unstable();
                     if ordered != expected {
                         return Err(format!("並び替えで手の集合が変わる: config={config:?}"));
