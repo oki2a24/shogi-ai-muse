@@ -74,8 +74,6 @@ pub struct SearchConfig {
     pub demote_losing_captures: bool,
     /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
     pub use_root_prev_best: bool,
-    /// SEEの利得側に成り増分（成る前→成った後の価値差）を入れるか。
-    pub use_see_promotion_gain: bool,
 }
 
 impl SearchConfig {
@@ -86,7 +84,6 @@ impl SearchConfig {
         use_see_ordering: false,
         demote_losing_captures: false,
         use_root_prev_best: false,
-        use_see_promotion_gain: false,
     };
 }
 
@@ -293,21 +290,6 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
-    },
-    // Lv15候補（ラウンド40、判定中）: SEEの利得側に成り増分を入れる。
-    // 評価器はLv14と同じ重み（nnue_weights_lv15.json はLv14重みの
-    // コピー）。棄却された場合はこの行ごと差し戻す。
-    DifficultyLevel {
-        search: SearchConfig {
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
-            use_root_prev_best: true,
-            use_see_promotion_gain: true,
-            ..SearchConfig::BASE
-        },
-        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
     },
 ];
 
@@ -1053,11 +1035,7 @@ impl Searcher {
                         // 損な手」を後ろに回せる。SEEが負の手は交換で損を
                         // するため、キラー手や静かな手より後ろに置く
                         // （この格下げは Difficulty 5 のみ）。
-                        let s = if self.config.use_see_promotion_gain {
-                            see_with_promotion_gain(board, m)
-                        } else {
-                            see(board, m)
-                        } as i64;
+                        let s = see(board, m) as i64;
                         if s >= 0 {
                             score += 10_000_000 + s * 16;
                         } else if self.config.demote_losing_captures {
@@ -1140,22 +1118,6 @@ fn see_value(piece_type: i8) -> i32 {
 /// 成りは考慮しない近似とする。各側には交換を途中でやめる選択肢が
 /// あるため、得られた利得列を後方へ畳み込んで評価する。
 fn see(board: &Board, m: u16) -> i32 {
-    see_impl(board, m, false)
-}
-
-/// 成り増分を利得側に入れたSEE（ラウンド40本命、Lv15候補）。
-///
-/// 現行SEEは成った駒の価値を「取り返されたときに失う費用」として
-/// 計上する一方、成り増分（成る前→成った後の価値差）を利得側に
-/// 入れていない。歩で歩を取り成って取り返される交換は本来0だが
-/// 現行は-420になる。初手が成る取る手の場合に、利得列の先頭へ
-/// 成り増分を加えてこの不整合を直す。取り返す側の成りは現行どおり
-/// 考慮しない。
-fn see_with_promotion_gain(board: &Board, m: u16) -> i32 {
-    see_impl(board, m, true)
-}
-
-fn see_impl(board: &Board, m: u16, promotion_gain: bool) -> i32 {
     if move_is_drop(m) {
         return 0;
     }
@@ -1174,12 +1136,7 @@ fn see_impl(board: &Board, m: u16, promotion_gain: bool) -> i32 {
     };
     squares[from] = 0;
     squares[to] = attacker_after;
-    let promotion_increment = if promotion_gain && move_is_promotion(m) {
-        see_value(attacker_after.abs()) - see_value(attacker.abs())
-    } else {
-        0
-    };
-    let mut gain: Vec<i32> = vec![see_value(victim.abs()) + promotion_increment];
+    let mut gain: Vec<i32> = vec![see_value(victim.abs())];
     let mut on_square = see_value(attacker_after.abs());
     let mut side = -board.turn;
     loop {
@@ -1314,7 +1271,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 15);
+        assert_eq!(difficulty_count(), 14);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1341,23 +1298,6 @@ mod tests {
         assert_eq!(
             difficulty_level(13).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv13.json")
-        );
-    }
-
-    // why: Lv15候補はLv14構成にSEE成り増分だけを加えたものであり、
-    // フラグが落ちると候補がLv14と同一になって判定が無意味になる。
-    // ミューテーションテストでこの行の削除が見逃しになったため固定する
-    // （ラウンド40）。
-    #[test]
-    fn difficulty_lv15_adds_see_promotion_gain() {
-        assert!(difficulty_config(15).use_see_promotion_gain);
-        assert!(!difficulty_config(14).use_see_promotion_gain);
-        let mut expected = difficulty_config(14);
-        expected.use_see_promotion_gain = true;
-        assert_eq!(difficulty_config(15), expected);
-        assert_eq!(
-            difficulty_level(15).evaluator,
-            LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json")
         );
     }
 
@@ -1701,49 +1641,6 @@ mod tests {
     fn see_xray_recapture() {
         let board = Board::from_sfen("k3r4/9/9/4p4/9/9/4R4/4R4/8K b - 1");
         assert_eq!(see(&board, board.parse_usi_move("5g5d")), 100);
-    }
-
-    // why: 歩で歩を取り成って歩で取り返される交換の損得は0である。
-    // 成り増分（100→520の+420）を利得側に入れない現行SEEは-420と
-    // 過小評価し、負SEE降格でこの手を後ろに回してしまう。成り増分を
-    // 反映する構成（ラウンド40本命）では0になることを固定する。
-    #[test]
-    fn see_promotion_gain_recaptured_pawn_is_even() {
-        let board = Board::from_sfen("k3p4/4p4/4P4/9/9/9/9/9/4K4 b - 1");
-        let m = board.parse_usi_move("5c5b+");
-        assert_eq!(see(&board, m), -420);
-        assert_eq!(see_with_promotion_gain(&board, m), 0);
-    }
-
-    // why: 守られていない歩を歩で取り成る手は、歩の価値100に加えて
-    // 成り増分+420の得になる。取り返しがない場合も増分が利得側に
-    // 入ることを固定する。
-    #[test]
-    fn see_promotion_gain_undefended() {
-        let board = Board::from_sfen("k8/4p4/4P4/9/9/9/9/9/4K4 b - 1");
-        let m = board.parse_usi_move("5c5b+");
-        assert_eq!(see(&board, m), 100);
-        assert_eq!(see_with_promotion_gain(&board, m), 520);
-    }
-
-    // why: 成らない取る手では成り増分は0であり、現行SEEと一致しな
-    // ければならない。増分が成る手以外へ漏れる誤りを検出する。
-    #[test]
-    fn see_promotion_gain_quiet_capture_unchanged() {
-        let board = Board::from_sfen("k8/4p4/4P4/9/9/9/9/9/4K4 b - 1");
-        let m = board.parse_usi_move("5c5b");
-        assert_eq!(see_with_promotion_gain(&board, m), see(&board, m));
-        assert_eq!(see_with_promotion_gain(&board, m), 100);
-    }
-
-    // why: 銀の成り増分は440→520の+80であり、歩の+420とは異なる。
-    // 増分が駒種ごとの価値差で計算されることを固定する。
-    #[test]
-    fn see_promotion_gain_silver_increment() {
-        let board = Board::from_sfen("k8/4p4/4S4/9/9/9/9/9/4K4 b - 1");
-        let m = board.parse_usi_move("5c5b+");
-        assert_eq!(see(&board, m), 100);
-        assert_eq!(see_with_promotion_gain(&board, m), 180);
     }
 
     // why: 取る手の判定は並び替えと剪定の前提であり、打ち手は
