@@ -95,6 +95,8 @@
 | [EXP-0047](experiments/0047-continuation-history.md) | 2026-12-15 | rejected | search, ordering, sprt, mate | ラウンド38（continuation history、小さい改良段2件目）＋df-pn並行： 直前手×候補手で条件付けた履歴をADR-0017小さい改良段で判定。選別9勝0分11敗、一次判定（固定60k）上限3,000局でUNDECIDED（1,482勝42分1,476敗、LLR -2.572、推定+1 Elo）で棄却し差し戻し。最強はLv14のまま、小さい採用群は1件のまま。並行のdf-pn詰み探索は解析専用道具として採用（対局探索・判定とは分離） |
 | [EXP-0048](experiments/0048-correction-history.md) | 2026-12-15 | rejected | search, evaluation, sprt, board | ラウンド39（correction history、大きい試み段）＋入玉宣言判定並行： 歩配置表と持ち駒構成表で静的評価の誤差を学習補正する候補をADR-0017大きい試み段で判定。選別12勝0分8敗、本判定（300ms、H1=+35）792局でH0到達（396勝11分385敗、LLR -2.945、推定+5 Elo）で棄却し差し戻し。最強はLv14のまま、小さい採用群は1件のまま。並行の入玉宣言勝ち（27点法）条件判定は判定のみ残し、探索・USIへの組み込みは別途判断 |
 
+| [EXP-0049](experiments/0049-see-promotion-gain.md) | 2026-12-16 | rejected | search, see, ordering, sprt, performance | ラウンド40（段階0ビット一致高速化＋SEE成り増分、小さい改良段）： 静止探索専用の駒取り生成は等価性確認のうえ全体nps約+2.85%で採用（基盤改善）。本命SEE成り増分は選別10勝0分10敗、一次判定（固定60k）上限3,000局でUNDECIDED（1,509勝46分1,445敗、LLR -0.032、推定+7 Elo）で棄却し差し戻し。最強はLv14のまま、小さい採用群は1件のまま。並行診断で候補2（SEE持ち駒価値）符号反転2.3%、候補6（TT深さ保護）は追い出し0.03%と優先度低 |
+
 ## 教訓（lessons）
 
 | ID | 日付 | 状態 | タグ | 要約 |
