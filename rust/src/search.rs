@@ -959,12 +959,11 @@ impl Searcher {
             alpha = stand_pat;
         }
         let mut best = stand_pat;
-        let mut pseudo = Vec::new();
-        board.pseudo_legal_moves(color, &mut pseudo);
-        let captures: Vec<u16> = pseudo
-            .into_iter()
-            .filter(|&m| !move_is_drop(m) && board.squares[move_to_sq(m)] != 0)
-            .collect();
+        // 駒取り専用生成を使う。列は全疑似合法手から駒取りを抽出した
+        // ものと順序まで一致するため、探索木は変わらない（ラウンド40
+        // 段階0、ビット一致の高速化）。
+        let mut captures = Vec::new();
+        board.pseudo_legal_captures(color, &mut captures);
         for m in self.ordered_moves(board, captures, None, ply) {
             if !move_is_promotion(m) {
                 let victim = board.squares[move_to_sq(m)];

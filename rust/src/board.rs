@@ -733,12 +733,13 @@ impl Board {
         (0..9).any(|y| self.squares[y * 9 + x] == color * PAWN)
     }
 
-    /// 玉の安全を除く制約を満たす手（疑似合法手）を生成する。
+    /// 盤上の駒の移動手（疑似合法）を生成する。
     ///
-    /// 二歩と行き場のない駒の打ちはここで除外する。
-    /// 打ち歩詰めは合法手生成の段階で判定する。
-    pub fn pseudo_legal_moves(&self, color: i8, moves: &mut Vec<u16>) {
-        moves.clear();
+    /// `captures_only` が真の場合は相手の駒を取る手だけを生成する。
+    /// 生成順はどちらの場合も同じ走査順であり、駒取りだけの列は
+    /// 全移動手の列から駒取りを抽出した列と一致する（静止探索が
+    /// 探索木を変えずに駒取り専用生成へ切り替えるための前提）。
+    fn pseudo_legal_board_moves(&self, color: i8, moves: &mut Vec<u16>, captures_only: bool) {
         for sq in 0..81usize {
             let piece = self.squares[sq];
             if piece == EMPTY || (piece > 0) != (color > 0) {
@@ -751,7 +752,14 @@ impl Board {
                 let nx = x + dx;
                 let ny = y + dy * color as i32;
                 if (0..9).contains(&nx) && (0..9).contains(&ny) {
-                    self.append_board_move(moves, color, sq, (ny * 9 + nx) as usize, piece_type);
+                    let to = (ny * 9 + nx) as usize;
+                    if captures_only {
+                        let target = self.squares[to];
+                        if target == EMPTY || (target > 0) == (color > 0) {
+                            continue;
+                        }
+                    }
+                    self.append_board_move(moves, color, sq, to, piece_type);
                 }
             }
             for &(dx, dy) in slide_moves(piece_type) {
@@ -763,7 +771,9 @@ impl Board {
                     if target != EMPTY && (target > 0) == (color > 0) {
                         break;
                     }
-                    self.append_board_move(moves, color, sq, to, piece_type);
+                    if !captures_only || target != EMPTY {
+                        self.append_board_move(moves, color, sq, to, piece_type);
+                    }
                     if target != EMPTY {
                         break;
                     }
@@ -772,6 +782,25 @@ impl Board {
                 }
             }
         }
+    }
+
+    /// 玉の安全を除く制約を満たす駒を取る手だけを生成する（疑似合法）。
+    ///
+    /// 静止探索専用。全疑似合法手を生成して駒取り以外を捨てる代わりに、
+    /// 打ち手生成と取らない手の生成を省く。列は疑似合法手列から
+    /// 駒取りを抽出したものと順序まで一致する。
+    pub fn pseudo_legal_captures(&self, color: i8, moves: &mut Vec<u16>) {
+        moves.clear();
+        self.pseudo_legal_board_moves(color, moves, true);
+    }
+
+    /// 玉の安全を除く制約を満たす手（疑似合法手）を生成する。
+    ///
+    /// 二歩と行き場のない駒の打ちはここで除外する。
+    /// 打ち歩詰めは合法手生成の段階で判定する。
+    pub fn pseudo_legal_moves(&self, color: i8, moves: &mut Vec<u16>) {
+        moves.clear();
+        self.pseudo_legal_board_moves(color, moves, false);
         let hand = &self.hands[color_index(color)];
         for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
             if hand[i] == 0 {
@@ -1171,6 +1200,36 @@ mod tests {
                         return Err(format!(
                             "合法手が自玉を王手状態に晒す: 手={}",
                             move_to_usi(m)
+                        ));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 静止探索専用の駒取り生成は、疑似合法手列から駒取りだけを
+    // 抽出した列と順序まで完全一致しなければならない。順序が変わると
+    // 並び替えの同点処理を通じて探索木が変わり、ビット一致の前提が
+    // 崩れるため、ランダム対局の全局面・両色で固定する（ラウンド40
+    // 段階0）。
+    #[test]
+    fn prop_capture_generation_matches_filtered_pseudo_legal() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                for color in [SENTE, GOTE] {
+                    let mut pseudo = Vec::new();
+                    board.pseudo_legal_moves(color, &mut pseudo);
+                    let expected: Vec<u16> = pseudo
+                        .into_iter()
+                        .filter(|&m| !move_is_drop(m) && board.squares[move_to_sq(m)] != EMPTY)
+                        .collect();
+                    let mut captures = Vec::new();
+                    board.pseudo_legal_captures(color, &mut captures);
+                    if captures != expected {
+                        return Err(format!(
+                            "駒取り列が疑似合法手の抽出と一致しない: color={color} \
+                             専用={captures:?} 抽出={expected:?}"
                         ));
                     }
                 }
