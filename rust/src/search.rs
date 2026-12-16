@@ -1344,6 +1344,23 @@ mod tests {
         );
     }
 
+    // why: Lv15候補はLv14構成にSEE成り増分だけを加えたものであり、
+    // フラグが落ちると候補がLv14と同一になって判定が無意味になる。
+    // ミューテーションテストでこの行の削除が見逃しになったため固定する
+    // （ラウンド40）。
+    #[test]
+    fn difficulty_lv15_adds_see_promotion_gain() {
+        assert!(difficulty_config(15).use_see_promotion_gain);
+        assert!(!difficulty_config(14).use_see_promotion_gain);
+        let mut expected = difficulty_config(14);
+        expected.use_see_promotion_gain = true;
+        assert_eq!(difficulty_config(15), expected);
+        assert_eq!(
+            difficulty_level(15).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json")
+        );
+    }
+
     // why: NNUE段階の重みファイル名がレベルと1対1で対応しないと、
     // 別の段階の重みで指してしまい、凍結したはずの過去の強さが
     // 静かに変わる（ADR-0014）。命名規則を機械的に固定する。
