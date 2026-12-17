@@ -74,6 +74,8 @@ pub struct SearchConfig {
     pub demote_losing_captures: bool,
     /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
     pub use_root_prev_best: bool,
+    /// 王手にならない駒打ちもLMR（後期手削減）の対象にするか。
+    pub use_drop_lmr: bool,
 }
 
 impl SearchConfig {
@@ -84,6 +86,7 @@ impl SearchConfig {
         use_see_ordering: false,
         demote_losing_captures: false,
         use_root_prev_best: false,
+        use_drop_lmr: false,
     };
 }
 
@@ -290,6 +293,21 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
+    },
+    // Lv15: 探索の小改良候補（ラウンド41で判定）。王手にならない
+    // 駒打ちもLMRの対象にする。評価器はLv14と同じ重み
+    // （nnue_weights_lv15.json はLv14重みのコピー）。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
     },
 ];
 
@@ -835,16 +853,19 @@ impl Searcher {
             move_count += 1;
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
             // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
-            // 取る手・成る手・打つ手・王手回避局面は削減しない。
-            let reduce = self.config.use_lmr
+            // 取る手・成る手・王手回避局面は削減しない。打つ手は原則
+            // 削減しないが、use_drop_lmr のときは王手にならない駒打ち
+            // だけを対象に加える（王手になる打ちは着手後に判定する）。
+            let reduce_candidate = self.config.use_lmr
                 && !first
                 && depth >= 3
                 && move_count > 3
                 && !in_check_now
                 && !is_capture(board, m)
                 && !move_is_promotion(m)
-                && !move_is_drop(m);
+                && (!move_is_drop(m) || self.config.use_drop_lmr);
             self.do_move(board, m);
+            let reduce = reduce_candidate && !(move_is_drop(m) && board.in_check(board.turn));
             let result = if first {
                 first = false;
                 self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
@@ -1271,7 +1292,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 14);
+        assert_eq!(difficulty_count(), 15);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1405,6 +1426,24 @@ mod tests {
         s.config.use_root_prev_best = false;
         let ordered = s.root_moves(&mut board, Some(quiet));
         assert_ne!(ordered[0], quiet);
+    }
+
+    // why: 駒打ちLMRは候補Lv15だけの差分であり、既存段階の探索を
+    // 変えてはいけない。フラグがLv15でのみ有効で、他の構成はLv14と
+    // 同じであることを固定する（ラウンド41本命）。
+    #[test]
+    fn difficulty_lv15_drop_lmr_flag_only() {
+        assert!(difficulty_config(15).use_drop_lmr);
+        for lv in 1..=14 {
+            assert!(!difficulty_config(lv).use_drop_lmr, "Lv{lv}");
+        }
+        let mut expected = difficulty_config(14);
+        expected.use_drop_lmr = true;
+        assert_eq!(difficulty_config(15), expected);
+        assert_eq!(
+            difficulty_level(15).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json")
+        );
     }
 
     // why: キラー手・成り・履歴の加点は、取る手の加点がない手同士の
