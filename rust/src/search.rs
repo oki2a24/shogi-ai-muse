@@ -1464,6 +1464,11 @@ mod tests {
         };
         let without = nodes_for(false);
         let with = nodes_for(true);
+        // フラグ無効時（Lv14相当）の探索が従来どおりであることも
+        // ノード数で固定する。削減条件の変異は無効時・有効時の
+        // どちらかのノード数を必ず変える。
+        assert_eq!(without, 278_322);
+        assert_eq!(with, 114_445);
         assert!(
             with * 4 < without * 3,
             "駒打ちLMRでノードが減っていない: with={with} without={without}"
