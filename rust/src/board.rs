@@ -845,12 +845,26 @@ impl Board {
     }
 
     /// 手番側の合法手の一覧を返す。打ち歩詰めもここで除外する。
+    ///
+    /// 非王手局面での歩以外の駒打ちは、空きマスへの自駒追加が敵の
+    /// 利きを新たに自玉へ通さないため常に合法であり、着手と自玉安全
+    /// 確認を省略する（ラウンド41段階0、ビット一致の高速化）。歩打ちは
+    /// 打ち歩詰め判定が要るため省略しない。王手判定は最初の対象手で
+    /// 一度だけ行う。
     pub fn legal_moves(&mut self) -> Vec<u16> {
         let color = self.turn;
         let mut pseudo = Vec::new();
         self.pseudo_legal_moves(color, &mut pseudo);
         let mut result = Vec::new();
+        let mut in_check_now: Option<bool> = None;
         for m in pseudo {
+            if move_is_drop(m) && move_drop_type(m) != PAWN {
+                let in_check = *in_check_now.get_or_insert_with(|| self.in_check(color));
+                if !in_check {
+                    result.push(m);
+                    continue;
+                }
+            }
             self.make_move(m);
             if self.is_attacked(self.king_square(color), -color) {
                 self.unmake_move();
@@ -1232,6 +1246,42 @@ mod tests {
                              専用={captures:?} 抽出={expected:?}"
                         ));
                     }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 非王手局面での歩以外の駒打ちは合法性判定を省略する
+    // （ラウンド41段階0）ため、合法手列が全手に着手・自玉安全確認・
+    // 打ち歩詰め判定を行う素朴な参照実装と順序まで完全一致することを
+    // ランダム対局の全局面で固定する。王手局面への誤適用（反則手の
+    // 混入）もこの一致で検出する。
+    #[test]
+    fn prop_legal_moves_match_brute_force_reference() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let color = board.turn;
+                let mut pseudo = Vec::new();
+                board.pseudo_legal_moves(color, &mut pseudo);
+                let mut expected = Vec::new();
+                for m in pseudo {
+                    board.make_move(m);
+                    let illegal = board.is_attacked(board.king_square(color), -color)
+                        || (move_is_drop(m)
+                            && move_drop_type(m) == PAWN
+                            && board.in_check(-color)
+                            && !board.has_any_legal_move());
+                    board.unmake_move();
+                    if !illegal {
+                        expected.push(m);
+                    }
+                }
+                let actual = board.legal_moves();
+                if actual != expected {
+                    return Err(format!(
+                        "合法手列が参照実装と一致しない: 実際={actual:?} 参照={expected:?}"
+                    ));
                 }
                 Ok(())
             });
