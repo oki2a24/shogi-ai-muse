@@ -74,8 +74,6 @@ pub struct SearchConfig {
     pub demote_losing_captures: bool,
     /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
     pub use_root_prev_best: bool,
-    /// 王手にならない駒打ちもLMR（後期手削減）の対象にするか。
-    pub use_drop_lmr: bool,
 }
 
 impl SearchConfig {
@@ -86,7 +84,6 @@ impl SearchConfig {
         use_see_ordering: false,
         demote_losing_captures: false,
         use_root_prev_best: false,
-        use_drop_lmr: false,
     };
 }
 
@@ -293,21 +290,6 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
-    },
-    // Lv15: 探索の小改良候補（ラウンド41で判定）。王手にならない
-    // 駒打ちもLMRの対象にする。評価器はLv14と同じ重み
-    // （nnue_weights_lv15.json はLv14重みのコピー）。
-    DifficultyLevel {
-        search: SearchConfig {
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
-            use_root_prev_best: true,
-            use_drop_lmr: true,
-            ..SearchConfig::BASE
-        },
-        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
     },
 ];
 
@@ -853,19 +835,16 @@ impl Searcher {
             move_count += 1;
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
             // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
-            // 取る手・成る手・王手回避局面は削減しない。打つ手は原則
-            // 削減しないが、use_drop_lmr のときは王手にならない駒打ち
-            // だけを対象に加える（王手になる打ちは着手後に判定する）。
-            let reduce_candidate = self.config.use_lmr
+            // 取る手・成る手・打つ手・王手回避局面は削減しない。
+            let reduce = self.config.use_lmr
                 && !first
                 && depth >= 3
                 && move_count > 3
                 && !in_check_now
                 && !is_capture(board, m)
                 && !move_is_promotion(m)
-                && (!move_is_drop(m) || self.config.use_drop_lmr);
+                && !move_is_drop(m);
             self.do_move(board, m);
-            let reduce = reduce_candidate && !(move_is_drop(m) && board.in_check(board.turn));
             let result = if first {
                 first = false;
                 self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
@@ -1292,7 +1271,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 15);
+        assert_eq!(difficulty_count(), 14);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1426,57 +1405,6 @@ mod tests {
         s.config.use_root_prev_best = false;
         let ordered = s.root_moves(&mut board, Some(quiet));
         assert_ne!(ordered[0], quiet);
-    }
-
-    // why: 駒打ちLMRは候補Lv15だけの差分であり、既存段階の探索を
-    // 変えてはいけない。フラグがLv15でのみ有効で、他の構成はLv14と
-    // 同じであることを固定する（ラウンド41本命）。
-    #[test]
-    fn difficulty_lv15_drop_lmr_flag_only() {
-        assert!(difficulty_config(15).use_drop_lmr);
-        for lv in 1..=14 {
-            assert!(!difficulty_config(lv).use_drop_lmr, "Lv{lv}");
-        }
-        let mut expected = difficulty_config(14);
-        expected.use_drop_lmr = true;
-        assert_eq!(difficulty_config(15), expected);
-        assert_eq!(
-            difficulty_level(15).evaluator,
-            LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json")
-        );
-    }
-
-    // why: 王手にならない駒打ちへのLMRは、持ち駒の多い局面で同一深さの
-    // ノード数を大きく減らすはずである。削減条件の論理演算が崩れると
-    // （対象が広がりすぎる／駒打ちが対象から外れる）ノード数が帯から
-    // 外れるため、比率の帯で固定する（ラウンド41本命、事前診断では
-    // 序盤128局面・深さ5で67.7%削減）。
-    #[test]
-    fn drop_lmr_reduces_nodes_at_same_depth() {
-        let sfen = "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28";
-        let nodes_for = |use_drop_lmr: bool| {
-            let mut s = Searcher::default();
-            s.apply_difficulty(14);
-            s.config.use_drop_lmr = use_drop_lmr;
-            let mut board = Board::from_sfen(sfen);
-            let _ = s.search_bestmove(&mut board, 5, None, None);
-            s.nodes
-        };
-        let without = nodes_for(false);
-        let with = nodes_for(true);
-        // フラグ無効時（Lv14相当）の探索が従来どおりであることも
-        // ノード数で固定する。削減条件の変異は無効時・有効時の
-        // どちらかのノード数を必ず変える。
-        assert_eq!(without, 278_322);
-        assert_eq!(with, 114_445);
-        assert!(
-            with * 4 < without * 3,
-            "駒打ちLMRでノードが減っていない: with={with} without={without}"
-        );
-        assert!(
-            with * 10 > without,
-            "駒打ちLMRの削減が過大（条件が広がりすぎ）: with={with} without={without}"
-        );
     }
 
     // why: キラー手・成り・履歴の加点は、取る手の加点がない手同士の
