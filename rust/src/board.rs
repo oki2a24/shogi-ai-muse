@@ -1288,6 +1288,25 @@ mod tests {
         }
     }
 
+    // why: 打ち歩詰めの歩打ちは、手番側が王手されていなくても合法手に
+    // 入れてはいけない。非王手局面で歩以外の駒打ちの判定を省略する
+    // 高速化（ラウンド41段階0）が歩打ちまで省略すると、この手が
+    // 混入するため固定する。
+    #[test]
+    fn pawn_drop_mate_is_illegal_when_not_in_check() {
+        // 後手玉5a、5bへの歩打ちは詰みになるが打ち歩詰めで反則。
+        // 4aは3c桂、6aは7c桂、4b・6b・5bは5c金が利いている。
+        let mut board = Board::from_sfen("4k4/9/2N1G1N2/9/9/9/9/9/4K4 b P 1");
+        assert!(!board.in_check(SENTE));
+        let legal: Vec<String> = board
+            .legal_moves()
+            .iter()
+            .map(|m| move_to_usi(*m))
+            .collect();
+        assert!(!legal.contains(&"P*5b".to_string()), "{legal:?}");
+        assert!(legal.contains(&"P*5d".to_string()), "{legal:?}");
+    }
+
     // why: 手順が違っても同じ局面は同じハッシュになることが
     // 置換表の前提であり、ハッシュ計算の経路依存ミスを検出する。
     #[test]

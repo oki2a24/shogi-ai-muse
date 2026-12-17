@@ -1446,6 +1446,34 @@ mod tests {
         );
     }
 
+    // why: 王手にならない駒打ちへのLMRは、持ち駒の多い局面で同一深さの
+    // ノード数を大きく減らすはずである。削減条件の論理演算が崩れると
+    // （対象が広がりすぎる／駒打ちが対象から外れる）ノード数が帯から
+    // 外れるため、比率の帯で固定する（ラウンド41本命、事前診断では
+    // 序盤128局面・深さ5で67.7%削減）。
+    #[test]
+    fn drop_lmr_reduces_nodes_at_same_depth() {
+        let sfen = "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28";
+        let nodes_for = |use_drop_lmr: bool| {
+            let mut s = Searcher::default();
+            s.apply_difficulty(14);
+            s.config.use_drop_lmr = use_drop_lmr;
+            let mut board = Board::from_sfen(sfen);
+            let _ = s.search_bestmove(&mut board, 5, None, None);
+            s.nodes
+        };
+        let without = nodes_for(false);
+        let with = nodes_for(true);
+        assert!(
+            with * 4 < without * 3,
+            "駒打ちLMRでノードが減っていない: with={with} without={without}"
+        );
+        assert!(
+            with * 10 > without,
+            "駒打ちLMRの削減が過大（条件が広がりすぎ）: with={with} without={without}"
+        );
+    }
+
     // why: キラー手・成り・履歴の加点は、取る手の加点がない手同士の
     // 順序を決める。キラー1番手 > キラー2番手 > 成り > 履歴 >
     // 無加点、という優先順位を固定する。
