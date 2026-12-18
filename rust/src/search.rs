@@ -74,6 +74,15 @@ pub struct SearchConfig {
     pub demote_losing_captures: bool,
     /// 反復深化で前深さの最善手をルート手順序付けの先頭に置くか。
     pub use_root_prev_best: bool,
+    /// 王手にならない駒打ちもLMR（後期手削減）の対象にするか。
+    pub use_drop_lmr: bool,
+    /// SEEの利得側に成り増分（成る前→成った後の価値差）を入れるか。
+    pub use_see_promotion_gain: bool,
+    /// 中断した反復深化で完了済みの手の改善を採用するか。
+    pub use_partial_root: bool,
+    /// 幅ゼロ探索でα超過が確定した手（再探索中断）も採用するか。
+    /// use_partial_root が真のときだけ意味を持つ。
+    pub use_partial_root_lower_bound: bool,
 }
 
 impl SearchConfig {
@@ -84,6 +93,10 @@ impl SearchConfig {
         use_see_ordering: false,
         demote_losing_captures: false,
         use_root_prev_best: false,
+        use_drop_lmr: false,
+        use_see_promotion_gain: false,
+        use_partial_root: false,
+        use_partial_root_lower_bound: false,
     };
 }
 
@@ -291,6 +304,24 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
     },
+    // Lv15候補（ラウンド42で判定）: 棄却済み小改善2件の束ね。
+    // 王手にならない駒打ちのLMR対象化（EXP-0050、推定+11）と
+    // SEE成り増分（EXP-0049、推定+7）を同時に入れる。評価器は
+    // Lv14と同じ重み（nnue_weights_lv15.json はLv14重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -360,6 +391,24 @@ pub struct Searcher {
     acc_pool: Vec<Vec<i32>>,
     /// 探索の構成（Difficulty の段階で切り替わる）。
     pub config: SearchConfig,
+    /// 直近の探索で中断反復の暫定結果があった場合の記録
+    /// （診断用。本体は返却手の決定にだけ使う）。
+    pub partial_root_diag: Option<PartialRootDiag>,
+}
+
+/// 中断した反復深化の暫定結果の記録。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartialRootDiag {
+    /// 暫定最善手。
+    pub candidate: Option<u16>,
+    /// 暫定スコア（下限確定の場合は確定している下限）。
+    pub candidate_score: i32,
+    /// 前深さ最善手のこの深さでの再評価値（完了していなければNone）。
+    pub prev_best_score: Option<i32>,
+    /// 下限確定のみ（幅ゼロ超過＋再探索中断）かどうか。
+    pub lower_bound_only: bool,
+    /// 採用条件を満たして返却手に採用されたかどうか。
+    pub adopted: bool,
 }
 
 impl Default for Searcher {
@@ -376,8 +425,45 @@ impl Default for Searcher {
             acc_stack: Vec::new(),
             acc_pool: Vec::new(),
             config: difficulty_config(difficulty_count()),
+            partial_root_diag: None,
         }
     }
+}
+
+/// 中断反復の暫定最善手を採用してよいかを判定する。
+///
+/// 前深さ最善手の再評価が完了していて、暫定最善手がそれを厳密に
+/// 上回る場合だけ採用する。下限確定のみの暫定手は、設定で許可
+/// された場合だけ採用する。
+fn partial_root_adopt(
+    config: &SearchConfig,
+    prev_best: Option<u16>,
+    candidate: Option<u16>,
+    candidate_score: i32,
+    prev_best_score: Option<i32>,
+    lower_bound_only: bool,
+) -> bool {
+    config.use_partial_root
+        && prev_best.is_some()
+        && prev_best_score.is_some()
+        && candidate.is_some()
+        && candidate != prev_best
+        && candidate_score > prev_best_score.unwrap()
+        && (!lower_bound_only || config.use_partial_root_lower_bound)
+}
+
+/// ルート探索1反復分の結果。
+struct RootOutcome {
+    /// 反復全体が完了したかどうか。
+    completed: bool,
+    /// 最善手（中断時は完了済みの手の中の暫定最善手）。
+    best_move: Option<u16>,
+    /// 最善手の評価値（下限確定のみの場合は確定している下限）。
+    best_score: i32,
+    /// 前深さ最善手のこの深さでの再評価値（完了していなければNone）。
+    prev_best_score: Option<i32>,
+    /// 暫定最善手が下限確定のみ（幅ゼロ超過＋再探索中断）かどうか。
+    lower_bound_only: bool,
 }
 
 impl Searcher {
@@ -615,6 +701,7 @@ impl Searcher {
     ) -> (Option<u16>, i32) {
         self.nodes = 0;
         self.killers.clear();
+        self.partial_root_diag = None;
         self.deadline = time_limit.map(|sec| Instant::now() + Duration::from_secs_f64(sec));
         self.node_limit = node_limit;
         let legal = board.legal_moves();
@@ -632,21 +719,44 @@ impl Searcher {
         let mut best_score = -INF;
         let mut prev_best = None;
         for depth in 1..=max_depth {
-            match self.search_root(board, depth, prev_best) {
-                Ok((m, score)) => {
-                    if m.is_some() {
-                        best_move = m;
-                        best_score = score;
-                        prev_best = m;
-                    }
-                    info(&SearchInfo {
-                        depth,
-                        nodes: self.nodes,
-                        score: best_score,
-                        pv: self.extract_pv(board, best_move, depth),
-                    });
+            let outcome = self.search_root(board, depth, prev_best);
+            if outcome.completed {
+                if outcome.best_move.is_some() {
+                    best_move = outcome.best_move;
+                    best_score = outcome.best_score;
+                    prev_best = outcome.best_move;
                 }
-                Err(Timeout) => break,
+                info(&SearchInfo {
+                    depth,
+                    nodes: self.nodes,
+                    score: best_score,
+                    pv: self.extract_pv(board, best_move, depth),
+                });
+            } else {
+                // 中断した反復: 完了済みの手の中で前深さ最善手を
+                // 厳密に上回る改善が確定していれば、設定に応じて
+                // 採用する。infoは発行しない（未完了の深さを完了
+                // として報告しないため）。
+                let adopt = partial_root_adopt(
+                    &self.config,
+                    prev_best,
+                    outcome.best_move,
+                    outcome.best_score,
+                    outcome.prev_best_score,
+                    outcome.lower_bound_only,
+                );
+                self.partial_root_diag = Some(PartialRootDiag {
+                    candidate: outcome.best_move,
+                    candidate_score: outcome.best_score,
+                    prev_best_score: outcome.prev_best_score,
+                    lower_bound_only: outcome.lower_bound_only,
+                    adopted: adopt,
+                });
+                if adopt {
+                    best_move = outcome.best_move;
+                    best_score = outcome.best_score;
+                }
+                break;
             }
             if best_score.abs() > MATE_SCORE - 1000 {
                 break;
@@ -717,33 +827,70 @@ impl Searcher {
     }
 
     /// ルート局面について深さ depth の探索を行い、最善手と評価値を返す。
+    ///
+    /// 制限到達で中断した場合は completed=false で、完了済みの手の
+    /// 中の暫定最善手を返す。幅ゼロ探索でα超過が確定した手の
+    /// 再探索が中断した場合は、その手を暫定最善手とし、スコアは
+    /// 確定している下限（α+1）を返す。
     fn search_root(
         &mut self,
         board: &mut Board,
         depth: i32,
         prev_best: Option<u16>,
-    ) -> Result<(Option<u16>, i32), Timeout> {
+    ) -> RootOutcome {
         let mut alpha = -INF;
         let mut best_move = None;
         let mut best_score = -INF;
+        let mut prev_best_score = None;
         let mut first = true;
         let moves = self.root_moves(board, prev_best);
         for m in moves {
             self.do_move(board, m);
-            let result = if first {
+            let (result, exceeded) = if first {
                 first = false;
-                self.negamax(board, depth - 1, -INF, -alpha, 1, true)
-                    .map(|s| -s)
+                (
+                    self.negamax(board, depth - 1, -INF, -alpha, 1, true)
+                        .map(|s| -s),
+                    false,
+                )
             } else {
                 match self.negamax(board, depth - 1, -alpha - 1, -alpha, 1, true) {
-                    Ok(s) if -s > alpha => self
-                        .negamax(board, depth - 1, -INF, -alpha, 1, true)
-                        .map(|s| -s),
-                    other => other.map(|s| -s),
+                    Ok(s) if -s > alpha => (
+                        self.negamax(board, depth - 1, -INF, -alpha, 1, true)
+                            .map(|s| -s),
+                        true,
+                    ),
+                    other => (other.map(|s| -s), false),
                 }
             };
             self.undo_move(board);
-            let score = result?;
+            let score = match result {
+                Ok(score) => score,
+                Err(Timeout) => {
+                    if exceeded {
+                        // α超過が確定しているため、この手は完了済みの
+                        // 全手より良い。再探索はどれだけ良いかを知る
+                        // ためだけに必要であり、下限で採用できる。
+                        return RootOutcome {
+                            completed: false,
+                            best_move: Some(m),
+                            best_score: alpha + 1,
+                            prev_best_score,
+                            lower_bound_only: true,
+                        };
+                    }
+                    return RootOutcome {
+                        completed: false,
+                        best_move,
+                        best_score,
+                        prev_best_score,
+                        lower_bound_only: false,
+                    };
+                }
+            };
+            if Some(m) == prev_best {
+                prev_best_score = Some(score);
+            }
             if score > best_score {
                 best_move = Some(m);
                 best_score = score;
@@ -752,7 +899,13 @@ impl Searcher {
                 alpha = score;
             }
         }
-        Ok((best_move, best_score))
+        RootOutcome {
+            completed: true,
+            best_move,
+            best_score,
+            prev_best_score,
+            lower_bound_only: false,
+        }
     }
 
     /// αβ剪定付きネガマックス探索。手番視点の評価値を返す。
@@ -835,16 +988,19 @@ impl Searcher {
             move_count += 1;
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
             // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
-            // 取る手・成る手・打つ手・王手回避局面は削減しない。
-            let reduce = self.config.use_lmr
+            // 取る手・成る手・王手回避局面は削減しない。打つ手は原則
+            // 削減しないが、use_drop_lmr のときは王手にならない駒打ち
+            // だけを対象に加える（王手になる打ちは着手後に判定する）。
+            let reduce_candidate = self.config.use_lmr
                 && !first
                 && depth >= 3
                 && move_count > 3
                 && !in_check_now
                 && !is_capture(board, m)
                 && !move_is_promotion(m)
-                && !move_is_drop(m);
+                && (!move_is_drop(m) || self.config.use_drop_lmr);
             self.do_move(board, m);
+            let reduce = reduce_candidate && !(move_is_drop(m) && board.in_check(board.turn));
             let result = if first {
                 first = false;
                 self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
@@ -1035,7 +1191,11 @@ impl Searcher {
                         // 損な手」を後ろに回せる。SEEが負の手は交換で損を
                         // するため、キラー手や静かな手より後ろに置く
                         // （この格下げは Difficulty 5 のみ）。
-                        let s = see(board, m) as i64;
+                        let s = if self.config.use_see_promotion_gain {
+                            see_with_promotion_gain(board, m)
+                        } else {
+                            see(board, m)
+                        } as i64;
                         if s >= 0 {
                             score += 10_000_000 + s * 16;
                         } else if self.config.demote_losing_captures {
@@ -1118,6 +1278,22 @@ fn see_value(piece_type: i8) -> i32 {
 /// 成りは考慮しない近似とする。各側には交換を途中でやめる選択肢が
 /// あるため、得られた利得列を後方へ畳み込んで評価する。
 fn see(board: &Board, m: u16) -> i32 {
+    see_impl(board, m, false)
+}
+
+/// 成り増分を利得側に入れたSEE。
+///
+/// 現行SEEは成った駒の価値を「取り返されたときに失う費用」として
+/// 計上する一方、成り増分（成る前→成った後の価値差）を利得側に
+/// 入れていない。歩で歩を取り成って取り返される交換は本来0だが
+/// 現行は-420になる。初手が成る取る手の場合に、利得列の先頭へ
+/// 成り増分を加えてこの不整合を直す。取り返す側の成りは現行どおり
+/// 考慮しない。
+fn see_with_promotion_gain(board: &Board, m: u16) -> i32 {
+    see_impl(board, m, true)
+}
+
+fn see_impl(board: &Board, m: u16, promotion_gain: bool) -> i32 {
     if move_is_drop(m) {
         return 0;
     }
@@ -1136,7 +1312,12 @@ fn see(board: &Board, m: u16) -> i32 {
     };
     squares[from] = 0;
     squares[to] = attacker_after;
-    let mut gain: Vec<i32> = vec![see_value(victim.abs())];
+    let promotion_increment = if promotion_gain && move_is_promotion(m) {
+        see_value(attacker_after.abs()) - see_value(attacker.abs())
+    } else {
+        0
+    };
+    let mut gain: Vec<i32> = vec![see_value(victim.abs()) + promotion_increment];
     let mut on_square = see_value(attacker_after.abs());
     let mut side = -board.turn;
     loop {
@@ -1271,7 +1452,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 14);
+        assert_eq!(difficulty_count(), 15);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1633,6 +1814,125 @@ mod tests {
     fn see_losing_capture_is_negative() {
         let board = Board::from_sfen("k3r4/9/9/4p4/9/9/9/4R4/4K4 b - 1");
         assert_eq!(see(&board, board.parse_usi_move("5h5d")), -780);
+    }
+
+    // why: 中断反復で完了した改善手が捨てられるのが候補Bの対象で
+    // あり、フラグ有効時のみ採用され、前深さ最善手の再評価が
+    // 終わる前の中断や同点では採用しないことを固定する。
+    #[test]
+    fn partial_root_adopt_conditions() {
+        let mut config = difficulty_config(14);
+        config.use_partial_root = true;
+        // 厳密に上回れば採用する。
+        assert!(partial_root_adopt(
+            &config,
+            Some(10),
+            Some(20),
+            150,
+            Some(100),
+            false
+        ));
+        // 同点では採用しない。
+        assert!(!partial_root_adopt(
+            &config,
+            Some(10),
+            Some(20),
+            100,
+            Some(100),
+            false
+        ));
+        // 前深さ最善手の再評価が未完了なら採用しない。
+        assert!(!partial_root_adopt(
+            &config,
+            Some(10),
+            Some(20),
+            150,
+            None,
+            false
+        ));
+        // 暫定手が前深さ最善手と同じなら採用しない。
+        assert!(!partial_root_adopt(
+            &config,
+            Some(10),
+            Some(10),
+            150,
+            Some(100),
+            false
+        ));
+        // 下限確定のみは許可設定がなければ採用しない。
+        assert!(!partial_root_adopt(
+            &config,
+            Some(10),
+            Some(20),
+            101,
+            Some(100),
+            true
+        ));
+        config.use_partial_root_lower_bound = true;
+        assert!(partial_root_adopt(
+            &config,
+            Some(10),
+            Some(20),
+            101,
+            Some(100),
+            true
+        ));
+        // フラグ自体が無効なら採用しない。
+        config.use_partial_root = false;
+        assert!(!partial_root_adopt(
+            &config,
+            Some(10),
+            Some(20),
+            150,
+            Some(100),
+            false
+        ));
+    }
+
+    // why: 候補フラグ（駒打ちLMR・SEE成り増分・中断反復採用）は
+    // 既存段階ではすべて無効でなければならない。既存Lv1〜14の
+    // 探索を変えると、過去の判定と比較できなくなるため。
+    #[test]
+    fn candidate_flags_off_in_existing_levels() {
+        // Lv15候補は束ね2フラグだけがLv14との差分である。
+        let mut expected = difficulty_config(14);
+        expected.use_drop_lmr = true;
+        expected.use_see_promotion_gain = true;
+        assert_eq!(difficulty_config(15), expected);
+        assert_eq!(
+            difficulty_level(15).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json")
+        );
+        for lv in 1..=14 {
+            let c = difficulty_config(lv);
+            assert!(!c.use_drop_lmr, "Lv{lv}");
+            assert!(!c.use_see_promotion_gain, "Lv{lv}");
+            assert!(!c.use_partial_root, "Lv{lv}");
+            assert!(!c.use_partial_root_lower_bound, "Lv{lv}");
+        }
+    }
+
+    // why: 歩で歩を取り成って歩で取り返される交換の損得は0である。
+    // 成り増分（100→520の+420）を利得側に入れない現行SEEは-420と
+    // 過小評価し、負SEE降格でこの手を後ろに回してしまう。成り増分を
+    // 反映する構成では0になることを固定する。
+    #[test]
+    fn see_promotion_gain_recaptured_pawn_is_even() {
+        let board = Board::from_sfen("k3p4/4p4/4P4/9/9/9/9/9/4K4 b - 1");
+        let m = board.parse_usi_move("5c5b+");
+        assert_eq!(see(&board, m), -420);
+        assert_eq!(see_with_promotion_gain(&board, m), 0);
+    }
+
+    // why: 守られていない歩を歩で取り成る手は、歩の価値100に加えて
+    // 成り増分+420の得になる。取り返しがない場合も増分が利得側に
+    // 入ることを固定する。
+    #[test]
+    fn see_promotion_gain_undefended() {
+        let board = Board::from_sfen("k8/4p4/4P4/9/9/9/9/9/4K4 b - 1");
+        let m = board.parse_usi_move("5c5b+");
+        assert_eq!(see(&board, m), 100);
+        assert_eq!(see_with_promotion_gain(&board, m), 520);
     }
 
     // why: 背後の飛車が取り返しに参加するX線の交換では、損に
