@@ -71,12 +71,13 @@ class TestResolveParams(unittest.TestCase):
 
     def test_small_primary_preset(self):
         # why: 小さい改良の一次判定は固定60kノード・H1=+15・
-        # 上限3,000局（ADR-0017）。手入力の取り違えを防ぐ
+        # 上限6,000局（ADR-0017再検討条件の発動で2026-12-18に
+        # 3,000局から引き上げ）。手入力の取り違えを防ぐ
         got = match_sprt.resolve_params(
             preset="small-primary", movetime=None, elo0=None,
             elo1=None, max_games=None)
         self.assertEqual(got, {"movetime": "n60000", "elo0": 0.0,
-                               "elo1": 15.0, "max_games": 3000})
+                               "elo1": 15.0, "max_games": 6000})
 
     def test_small_secondary_preset(self):
         # why: 小さい改良の二次判定は300msの非劣性確認

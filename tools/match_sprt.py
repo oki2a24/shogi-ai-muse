@@ -39,7 +39,7 @@ PRESETS = {
     "large": {"movetime": "300", "elo0": 0.0, "elo1": 35.0,
               "max_games": 1000},
     "small-primary": {"movetime": "n60000", "elo0": 0.0,
-                      "elo1": 15.0, "max_games": 3000},
+                      "elo1": 15.0, "max_games": 6000},
     "small-secondary": {"movetime": "300", "elo0": -35.0,
                         "elo1": 0.0, "max_games": 600},
 }
