@@ -1912,6 +1912,25 @@ mod tests {
         }
     }
 
+    // why: 王手にならない駒打ちへのLMRは、持ち駒の多い局面で同一深さの
+    // ノード数を大きく減らすはずである。削減条件の論理演算が崩れると
+    // ノード数が変わるため、無効時・有効時の両方を正確に固定する
+    // （ラウンド42ミューテーションで残った削減条件の変異への対応）。
+    #[test]
+    fn drop_lmr_reduces_nodes_at_same_depth() {
+        let sfen = "lns1k4/3ggs3/p2pp4/1r4ppp/1p1S5/3l1PP2/PP+BPPp1P1/3KSR3/LN1GG4 w BNLPn2p 28";
+        let nodes_for = |use_drop_lmr: bool| {
+            let mut s = Searcher::default();
+            s.apply_difficulty(14);
+            s.config.use_drop_lmr = use_drop_lmr;
+            let mut board = Board::from_sfen(sfen);
+            let _ = s.search_bestmove(&mut board, 5, None, None);
+            s.nodes
+        };
+        assert_eq!(nodes_for(false), 278_322);
+        assert_eq!(nodes_for(true), 114_445);
+    }
+
     // why: 歩で歩を取り成って歩で取り返される交換の損得は0である。
     // 成り増分（100→520の+420）を利得側に入れない現行SEEは-420と
     // 過小評価し、負SEE降格でこの手を後ろに回してしまう。成り増分を
