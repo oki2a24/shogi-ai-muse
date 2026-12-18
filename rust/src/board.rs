@@ -642,48 +642,69 @@ impl Board {
 /// 判定し、対象マス自体は（取る駒が乗っていても）利きが届く扱いに
 /// する。
 pub fn attackers_to(squares: &[i8; 81], sq: usize, color: i8) -> Vec<(usize, i8)> {
+    // 対象マスから逆探索し、利き得る位置だけを調べる（旧81マス
+    // 走査と列挙順まで一致させるため、最後にマス番号昇順へ整列
+    // する。同価値攻撃駒の選択が最小マス番号になる現行規則を
+    // 保つためであり、順序を変えるとSEE値が変わり得る）。
     let tx = (sq % 9) as i32;
     let ty = (sq / 9) as i32;
-    let mut result = Vec::new();
-    for from in 0..81usize {
-        let piece = squares[from];
-        if piece == EMPTY || (piece > 0) != (color > 0) {
-            continue;
-        }
-        let piece_type = piece.abs();
-        let x = (from % 9) as i32;
-        let y = (from / 9) as i32;
-        let mut attacks = false;
-        for &(dx, dy) in step_moves(piece_type) {
-            if x + dx == tx && y + dy * color as i32 == ty {
-                attacks = true;
-                break;
+    let mut result: Vec<(usize, i8)> = Vec::new();
+    // 1マス駒（桂の2マス先を含む）が居得る周囲を調べる。
+    for dy in -2..=2i32 {
+        for dx in -1..=1i32 {
+            if dx == 0 && dy == 0 {
+                continue;
             }
-        }
-        if !attacks {
-            for &(dx, dy) in slide_moves(piece_type) {
-                let dy = dy * color as i32;
-                let (mut nx, mut ny) = (x + dx, y + dy);
-                while (0..9).contains(&nx) && (0..9).contains(&ny) {
-                    if nx == tx && ny == ty {
-                        attacks = true;
-                        break;
-                    }
-                    if squares[(ny * 9 + nx) as usize] != EMPTY {
-                        break;
-                    }
-                    nx += dx;
-                    ny += dy;
-                }
-                if attacks {
-                    break;
-                }
+            let (x, y) = (tx + dx, ty + dy);
+            if !(0..9).contains(&x) || !(0..9).contains(&y) {
+                continue;
             }
-        }
-        if attacks {
-            result.push((from, piece_type));
+            let from = (y * 9 + x) as usize;
+            let piece = squares[from];
+            if piece == EMPTY || (piece > 0) != (color > 0) {
+                continue;
+            }
+            let piece_type = piece.abs();
+            // 駒から対象マスへの移動量が移動表にあるか。
+            let need = (-dx, -dy * color as i32);
+            if step_moves(piece_type).contains(&need) {
+                result.push((from, piece_type));
+            }
         }
     }
+    // 滑り駒は対象マスから8方向へ進み、最初に当たった駒だけが
+    // 候補になる（その背後は敵味方を問わず遮られる）。
+    for (dx, dy) in [
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (-1, 0),
+        (1, 0),
+        (-1, 1),
+        (0, 1),
+        (1, 1),
+    ] {
+        let (mut x, mut y) = (tx + dx, ty + dy);
+        while (0..9).contains(&x) && (0..9).contains(&y) {
+            let from = (y * 9 + x) as usize;
+            let piece = squares[from];
+            if piece != EMPTY {
+                if (piece > 0) == (color > 0) {
+                    let piece_type = piece.abs();
+                    // 駒から対象マスへの方向が滑り移動表にあるか。
+                    let need = (-dx, -dy * color as i32);
+                    if slide_moves(piece_type).contains(&need) {
+                        result.push((from, piece_type));
+                    }
+                }
+                break;
+            }
+            x += dx;
+            y += dy;
+        }
+    }
+    result.sort_unstable();
+    result.dedup();
     result
 }
 
@@ -1063,6 +1084,117 @@ mod tests {
         squares[58] = EMPTY;
         let after = attackers_to(&squares, 31, SENTE);
         assert_eq!(after, vec![(67, ROOK)]);
+    }
+
+    /// 旧81マス走査の参照実装（attackers_to局所化の等価性検証用）。
+    fn attackers_to_reference(squares: &[i8; 81], sq: usize, color: i8) -> Vec<(usize, i8)> {
+        let tx = (sq % 9) as i32;
+        let ty = (sq / 9) as i32;
+        let mut result = Vec::new();
+        for from in 0..81usize {
+            let piece = squares[from];
+            if piece == EMPTY || (piece > 0) != (color > 0) {
+                continue;
+            }
+            let piece_type = piece.abs();
+            let x = (from % 9) as i32;
+            let y = (from / 9) as i32;
+            let mut attacks = false;
+            for &(dx, dy) in step_moves(piece_type) {
+                if x + dx == tx && y + dy * color as i32 == ty {
+                    attacks = true;
+                    break;
+                }
+            }
+            if !attacks {
+                for &(dx, dy) in slide_moves(piece_type) {
+                    let dy = dy * color as i32;
+                    let (mut nx, mut ny) = (x + dx, y + dy);
+                    while (0..9).contains(&nx) && (0..9).contains(&ny) {
+                        if nx == tx && ny == ty {
+                            attacks = true;
+                            break;
+                        }
+                        if squares[(ny * 9 + nx) as usize] != EMPTY {
+                            break;
+                        }
+                        nx += dx;
+                        ny += dy;
+                    }
+                    if attacks {
+                        break;
+                    }
+                }
+            }
+            if attacks {
+                result.push((from, piece_type));
+            }
+        }
+        result
+    }
+
+    // why: 局所化は列挙順まで含めて旧81マス走査と一致しなければ、
+    // 同価値攻撃駒の選択（最小価値の中で最小マス番号）が変わって
+    // SEE値と探索木が変わるため、ランダム局面の全マス・両色で
+    // 参照実装と比較する。駒を取り除いた仮想配置でも比較し、
+    // 交換途中の形を覆う。
+    #[test]
+    fn prop_attackers_to_matches_reference_on_random_playouts() {
+        for seed in 1..=4 {
+            check_playout(seed, 200, |board| {
+                let mut variants = vec![board.squares];
+                let mut removed = board.squares;
+                for sq in (0..81).step_by(7) {
+                    removed[sq] = EMPTY;
+                }
+                variants.push(removed);
+                for squares in &variants {
+                    for sq in 0..81usize {
+                        for color in [SENTE, GOTE] {
+                            let got = attackers_to(squares, sq, color);
+                            let want = attackers_to_reference(squares, sq, color);
+                            if got != want {
+                                return Err(format!(
+                                    "attackers_to不一致 sq={sq} color={color} \
+                                     got={got:?} want={want:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 逆探索は駒種ごとに候補位置と方向判定が異なり、香の
+    // 向きや馬・龍の1マス利き、遮蔽を取り違えやすいため、
+    // 駒種ごとに列挙結果を固定する。
+    #[test]
+    fn attackers_to_piece_kinds_and_shielding() {
+        // 先手の香は前方（上）にだけ利き、途中の駒に遮られる。
+        let board = Board::from_sfen("4k4/9/9/4P4/9/4L4/9/9/4K4 b - 1");
+        assert_eq!(attackers_to(&board.squares, 31, SENTE), vec![(49, LANCE)]);
+        assert_eq!(attackers_to(&board.squares, 13, SENTE), vec![]);
+        // 後手の香は下向きに利く。
+        let board = Board::from_sfen("4k4/4l4/9/9/4p4/9/9/9/4K4 b - 1");
+        assert_eq!(attackers_to(&board.squares, 40, GOTE), vec![(13, LANCE)]);
+        // 桂は2マス先の斜めにだけ利く。
+        let board = Board::from_sfen("4k4/9/9/9/4P4/9/3N5/9/4K4 b - 1");
+        assert_eq!(attackers_to(&board.squares, 40, SENTE), vec![(57, KNIGHT)]);
+        // 馬は斜めに滑り、縦横に1マス利く。
+        let board = Board::from_sfen("4k4/9/9/9/4P4/9/9/1+B7/4K4 b - 1");
+        assert_eq!(attackers_to(&board.squares, 40, SENTE), vec![(64, HORSE)]);
+        let board = Board::from_sfen("4k4/9/9/9/9/9/4P4/4+B4/4K4 b - 1");
+        assert_eq!(attackers_to(&board.squares, 58, SENTE), vec![(67, HORSE)]);
+        // 龍の射線は途中の駒に遮られる。
+        let board = Board::from_sfen("4k4/9/9/9/4p4/9/4P4/4+R4/4K4 b - 1");
+        assert_eq!(attackers_to(&board.squares, 49, SENTE), vec![(58, PAWN)]);
+        assert_eq!(attackers_to(&board.squares, 40, SENTE), vec![]);
+        // 盤の隅の対象マスでも筋をまたいで誤判定しない。
+        let board = Board::from_sfen("k8/9/9/9/9/9/9/8P/8K b - 1");
+        assert_eq!(attackers_to(&board.squares, 0, SENTE), vec![]);
+        assert_eq!(attackers_to(&board.squares, 62, SENTE), vec![(71, PAWN)]);
     }
 
     // why: 手生成の正しさは既知の perft 値でしか保証できないため、
