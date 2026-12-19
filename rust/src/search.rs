@@ -89,6 +89,12 @@ pub struct SearchConfig {
     /// 詰み1手検出を行う相手玉の安全な逃げ場の上限。
     /// use_qsearch_mate1_drop が真のときだけ意味を持つ。
     pub qsearch_mate1_safe_limit: i32,
+    /// 静止探索入口で盤上駒の移動による詰み1手も検出するか
+    /// （ラウンド44候補1、EXP-0054）。
+    pub use_qsearch_mate1_board: bool,
+    /// 盤上駒詰み1手検出を行う相手玉の安全な逃げ場の上限。
+    /// use_qsearch_mate1_board が真のときだけ意味を持つ。
+    pub qsearch_mate1_board_safe_limit: i32,
 }
 
 impl SearchConfig {
@@ -105,6 +111,8 @@ impl SearchConfig {
         use_partial_root_lower_bound: false,
         use_qsearch_mate1_drop: false,
         qsearch_mate1_safe_limit: 2,
+        use_qsearch_mate1_board: false,
+        qsearch_mate1_board_safe_limit: 1,
     };
 }
 
@@ -347,6 +355,27 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv16.json"),
+    },
+    // Lv17候補（ラウンド44、EXP-0054で判定中）: 静止探索入口の
+    // 盤上駒詰み1手検出を追加（候補1）。評価器はLv16と同じ重み
+    // （nnue_weights_lv17.json はLv16重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 2,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 1,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv17.json"),
     },
 ];
 
@@ -1145,6 +1174,13 @@ impl Searcher {
         {
             return Ok(MATE_SCORE - (ply + 1));
         }
+        // ラウンド44候補1: 盤上駒の移動による詰み1手も入口で検出
+        // する（EXP-0054）。
+        if self.config.use_qsearch_mate1_board
+            && qsearch_mate1_board(board, self.config.qsearch_mate1_board_safe_limit).is_some()
+        {
+            return Ok(MATE_SCORE - (ply + 1));
+        }
         if stand_pat > alpha {
             alpha = stand_pat;
         }
@@ -1557,6 +1593,59 @@ fn qsearch_mate1_drop(board: &mut Board, safe_limit: i32) -> Option<u16> {
     None
 }
 
+/// 静止探索入口の盤上駒詰み1手検出（ラウンド44候補1、EXP-0054）。
+/// 相手玉の安全な逃げ場が safe_limit 以下の場合だけ、移動先が
+/// 相手玉から距離2以内の盤上駒の手を候補として調べ、詰み手が
+/// あれば返す。候補は移動先マスへの利きから逆引きする（駒の移動は
+/// そのマスへの利きと一致するため）。開き王手も、移動先が距離2
+/// 以内であれば指した後の王手判定で拾える。
+fn qsearch_mate1_board(board: &mut Board, safe_limit: i32) -> Option<u16> {
+    let color = board.turn;
+    let king = board.king_square(-color);
+    if !king_safe_at_most(board, color, king, safe_limit) {
+        return None;
+    }
+    let (kx, ky) = sq_xy(king);
+    for dy in -2..=2 {
+        for dx in -2..=2 {
+            let (x, y) = (kx + dx, ky + dy);
+            if !(0..9).contains(&x) || !(0..9).contains(&y) {
+                continue;
+            }
+            let to = (y * 9 + x) as usize;
+            if to == king || board.squares[to].signum() == color {
+                continue;
+            }
+            for (from, piece_type) in attackers_to(&board.squares, to, color) {
+                // 成りの選択肢: 強制成りなら成る手だけ、成れる場合は
+                // 成る手と成らない手の両方、それ以外は成らない手だけ。
+                let promotable = promote_to(piece_type) != 0
+                    && ((color == SENTE && (from / 9 <= 2 || y <= 2))
+                        || (color != SENTE && (from / 9 >= 6 || y >= 6)));
+                let promotions: &[bool] = if forced_promotion(piece_type, color, to) {
+                    &[true]
+                } else if promotable {
+                    &[true, false]
+                } else {
+                    &[false]
+                };
+                for &promote in promotions {
+                    let m = pack_move(from as u16, to as u16, promote);
+                    board.make_move(m);
+                    let is_mate = !board.is_attacked(board.king_square(color), -color)
+                        && board.in_check(-color)
+                        && !defender_has_escape(board, color);
+                    board.unmake_move();
+                    if is_mate {
+                        return Some(m);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// 置換表へ保存する値に変換する。
 ///
 /// 詰みの値は「あと何手で詰むか」を含むため、保存・参照の深さが
@@ -1779,7 +1868,6 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 16);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -2243,7 +2331,6 @@ mod tests {
     // でなければならない。差分が増えると判定結果の帰属が曖昧になる。
     #[test]
     fn difficulty_lv16_candidate_differs_only_by_qsearch_mate1() {
-        assert_eq!(difficulty_count(), 16);
         let mut expected = difficulty_config(15);
         expected.use_qsearch_mate1_drop = true;
         expected.qsearch_mate1_safe_limit = 2;
@@ -2482,6 +2569,98 @@ mod tests {
                     );
                 }
                 if gate && !naive_drops.is_empty() {
+                    mate_positions += 1;
+                    assert!(
+                        got.is_some(),
+                        "取りこぼし seed={seed} ply={ply} sfen={}",
+                        board.to_sfen()
+                    );
+                }
+            }
+        }
+        assert!(mate_positions > 0, "前提: 詰み局面が標本に含まれる");
+    }
+
+    // why: Lv17候補はLv16との差分が盤上駒の詰み1手検出の追加だけ
+    // でなければならない。差分が増えると判定結果の帰属が曖昧になる。
+    #[test]
+    fn difficulty_lv17_candidate_differs_only_by_qsearch_mate1_board() {
+        assert_eq!(difficulty_count(), 17);
+        let mut expected = difficulty_config(16);
+        expected.use_qsearch_mate1_board = true;
+        expected.qsearch_mate1_board_safe_limit = 1;
+        assert_eq!(difficulty_config(17), expected);
+        assert_eq!(
+            difficulty_level(17).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv17.json")
+        );
+        for lv in 1..=16 {
+            assert!(!difficulty_config(lv).use_qsearch_mate1_board, "Lv{lv}");
+        }
+    }
+
+    // why: 盤上駒検出器は既知の1手詰み（飛車の移動）を見つけなけれ
+    // ば、残存見落としの捕捉率測定自体が意味を持たないため。
+    #[test]
+    fn qsearch_mate1_board_finds_rook_move_mate() {
+        // 後手玉9aの安全な逃げ場は0（8a・8bは金7b、9bは飛9eと
+        // 角7dの利き）。飛9e-9bが詰みで、玉は角の守りで取れない。
+        let mut board = Board::from_sfen("k8/9/2G6/2B6/R8/9/9/9/4K4 b - 1");
+        let m = qsearch_mate1_board(&mut board, 1).expect("詰み手が見つかる");
+        board.make_move(m);
+        assert!(board.in_check(board.turn) && board.legal_moves().is_empty());
+        board.unmake_move();
+        // 安全な逃げ場の上限を負にすると入口条件で外れる。
+        assert_eq!(qsearch_mate1_board(&mut board, -1), None);
+    }
+
+    // why: 初期局面のような詰みのない局面で誤報告しないことが、
+    // 偽報告ゼロの前提になるため。
+    #[test]
+    fn qsearch_mate1_board_none_at_startpos() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        assert_eq!(qsearch_mate1_board(&mut board, 1), None);
+        assert_eq!(qsearch_mate1_board(&mut board, 2), None);
+    }
+
+    // why: 盤上駒検出の報告が素朴な全合法手判定の詰み手一覧に含ま
+    // れないものは偽の詰み報告であり、探索の正しさを壊す。入口条件
+    // （安全な逃げ場1以下）を満たし、移動先が相手玉から距離2以内の
+    // 盤上駒の詰み手がある場合は必ず見つけ、報告は常に本物の詰み
+    // であることをランダム対局の局面で照合する。
+    #[test]
+    fn qsearch_mate1_board_matches_naive_on_random_playouts() {
+        use crate::board::{move_is_drop, move_to_sq};
+        let mut mate_positions = 0u64;
+        for seed in 1..=10u64 {
+            let moves = random_playout(seed, 200);
+            for ply in 0..=moves.len() {
+                let mut board = board_after(&moves[..ply]);
+                if board.in_check(board.turn) {
+                    continue;
+                }
+                let color = board.turn;
+                let king = board.king_square(-color);
+                let mut naive_board = Vec::new();
+                for m in board.legal_moves() {
+                    board.make_move(m);
+                    let is_mate = board.in_check(board.turn) && board.legal_moves().is_empty();
+                    board.unmake_move();
+                    if is_mate && !move_is_drop(m) && sq_cheb(move_to_sq(m), king) <= 2 {
+                        naive_board.push(m);
+                    }
+                }
+                let gate = king_safe_at_most(&board, color, king, 1);
+                let got = qsearch_mate1_board(&mut board, 1);
+                if let Some(m) = got {
+                    assert!(
+                        naive_board.contains(&m),
+                        "誤報告 seed={seed} ply={ply} move={} sfen={}",
+                        move_to_usi(m),
+                        board.to_sfen()
+                    );
+                }
+                if gate && !naive_board.is_empty() {
                     mate_positions += 1;
                     assert!(
                         got.is_some(),
