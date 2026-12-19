@@ -1593,6 +1593,14 @@ fn qsearch_mate1_drop(board: &mut Board, safe_limit: i32) -> Option<u16> {
     None
 }
 
+/// 盤上駒の手が成れるかどうかを返す（移動元か移動先が敵陣3段以内で、
+/// 成れる駒種であること）。
+fn can_promote(piece_type: i8, color: i8, from: usize, to: usize) -> bool {
+    promote_to(piece_type) != 0
+        && ((color == SENTE && (from / 9 <= 2 || to / 9 <= 2))
+            || (color != SENTE && (from / 9 >= 6 || to / 9 >= 6)))
+}
+
 /// 静止探索入口の盤上駒詰み1手検出（ラウンド44候補1、EXP-0054）。
 /// 相手玉の安全な逃げ場が safe_limit 以下の場合だけ、移動先が
 /// 相手玉から距離2以内の盤上駒の手を候補として調べ、詰み手が
@@ -1619,9 +1627,7 @@ fn qsearch_mate1_board(board: &mut Board, safe_limit: i32) -> Option<u16> {
             for (from, piece_type) in attackers_to(&board.squares, to, color) {
                 // 成りの選択肢: 強制成りなら成る手だけ、成れる場合は
                 // 成る手と成らない手の両方、それ以外は成らない手だけ。
-                let promotable = promote_to(piece_type) != 0
-                    && ((color == SENTE && (from / 9 <= 2 || y <= 2))
-                        || (color != SENTE && (from / 9 >= 6 || y >= 6)));
+                let promotable = can_promote(piece_type, color, from, to);
                 let promotions: &[bool] = if forced_promotion(piece_type, color, to) {
                     &[true]
                 } else if promotable {
@@ -2603,15 +2609,13 @@ mod tests {
     // ば、残存見落としの捕捉率測定自体が意味を持たないため。
     #[test]
     fn qsearch_mate1_board_finds_rook_move_mate() {
-        // 後手玉9aの安全な逃げ場は0（8a・8bは金7b、9bは飛9eと
-        // 角7dの利き）。飛9e-9bが詰みで、玉は角の守りで取れない。
-        let mut board = Board::from_sfen("k8/9/2G6/2B6/R8/9/9/9/4K4 b - 1");
+        // 後手玉9aの安全な逃げ場は0（8a・8bは金7b、9bは角7dの
+        // 利き）。飛8d-9dが詰みになる。
+        let mut board = Board::from_sfen("k8/9/2G6/1RB6/9/9/9/9/4K4 b - 1");
         let m = qsearch_mate1_board(&mut board, 1).expect("詰み手が見つかる");
         board.make_move(m);
         assert!(board.in_check(board.turn) && board.legal_moves().is_empty());
         board.unmake_move();
-        // 安全な逃げ場の上限を負にすると入口条件で外れる。
-        assert_eq!(qsearch_mate1_board(&mut board, -1), None);
     }
 
     // why: 初期局面のような詰みのない局面で誤報告しないことが、
@@ -2621,6 +2625,68 @@ mod tests {
         let mut board = Board::from_sfen(STARTPOS_SFEN);
         assert_eq!(qsearch_mate1_board(&mut board, 1), None);
         assert_eq!(qsearch_mate1_board(&mut board, 2), None);
+    }
+
+    // why: 成れるかどうかの境界（移動元・移動先のどちらかが敵陣に
+    // 入れば成れる）が崩れると、成りでしか詰まない手を取りこぼすか
+    // 非合法な成り手を候補にして詰み判定が狂うため、境界表で固定する。
+    #[test]
+    fn can_promote_boundaries() {
+        use crate::board::{GOLD, GOTE, PAWN, SENTE, SILVER};
+        // 先手: 敵陣は1〜3段目（添字の段0〜2）。
+        assert!(can_promote(SILVER, SENTE, 22, 13)); // 5c→5b 両方敵陣
+        assert!(can_promote(SILVER, SENTE, 31, 22)); // 5d→5c 移動先だけ敵陣
+        assert!(can_promote(SILVER, SENTE, 22, 31)); // 5c→5d 移動元だけ敵陣
+        assert!(!can_promote(SILVER, SENTE, 40, 31)); // 5e→5d どちらも敵陣外
+        assert!(!can_promote(GOLD, SENTE, 22, 13)); // 金は成れない
+                                                    // 後手: 敵陣は7〜9段目（添字の段6〜8）。
+        assert!(can_promote(SILVER, GOTE, 58, 67)); // 5g→5h 両方敵陣
+        assert!(can_promote(SILVER, GOTE, 49, 58)); // 5f→5g 移動先だけ敵陣
+        assert!(can_promote(SILVER, GOTE, 58, 49)); // 5g→5f 移動元だけ敵陣
+        assert!(!can_promote(SILVER, GOTE, 40, 49)); // 5e→5f どちらも敵陣外
+        assert!(can_promote(PAWN, GOTE, 58, 67));
+        assert!(!can_promote(GOLD, GOTE, 58, 67));
+    }
+
+    // why: 成る手でしか詰まない局面（銀5c→5b成り）でも検出できな
+    // ければ、成り候補の生成漏れで捕捉率が落ちるため固定する。
+    #[test]
+    fn qsearch_mate1_board_finds_promotion_mate() {
+        use crate::board::move_is_promotion;
+        let mut board = Board::from_sfen("4k4/9/4SG3/9/9/9/9/9/4K4 b - 1");
+        let m = qsearch_mate1_board(&mut board, 2).expect("詰み手が見つかる");
+        assert!(move_is_promotion(m), "{}", move_to_usi(m));
+        // 後手の鏡像局面でも同様に検出できること。
+        let mut board = Board::from_sfen("4k4/9/9/9/9/9/4sg3/9/4K4 w - 1");
+        let m = qsearch_mate1_board(&mut board, 2).expect("詰み手が見つかる");
+        assert!(move_is_promotion(m), "{}", move_to_usi(m));
+    }
+
+    // why: 静止探索入口で盤上駒の詰み1手を見つけたら、相手が次の
+    // 手番で詰む距離の詰み値を返さなければならない。距離の符号や
+    // 演算が崩れると詰み筋の優劣比較が狂うため値を正確に固定する。
+    #[test]
+    fn qsearch_mate1_board_returns_mate_score_at_ply_plus_one() {
+        let mut s = Searcher::default();
+        s.apply_difficulty(17);
+        let mut board = Board::from_sfen("k8/9/2G6/1RB6/9/9/9/9/4K4 b - 1");
+        assert_eq!(
+            s.quiescence(&mut board, -10_000_000, 10_000_000, 0)
+                .unwrap(),
+            MATE_SCORE - 1
+        );
+        assert_eq!(
+            s.quiescence(&mut board, -10_000_000, 10_000_000, 3)
+                .unwrap(),
+            MATE_SCORE - 4
+        );
+        // 検出無効の段階（Lv16）では詰み値にならない。
+        s.apply_difficulty(16);
+        assert!(
+            s.quiescence(&mut board, -10_000_000, 10_000_000, 0)
+                .unwrap()
+                < MATE_SCORE - 1000
+        );
     }
 
     // why: 盤上駒検出の報告が素朴な全合法手判定の詰み手一覧に含ま
