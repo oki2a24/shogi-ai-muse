@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::board::{
     attackers_to, demote_to, hand_index, move_drop_type, move_from_sq, move_is_drop,
-    move_is_promotion, move_to_sq, promote_to, Board, KING, SENTE,
+    move_is_promotion, move_to_sq, pack_move, promote_to, Board, BISHOP, DROP_BASE, GOLD,
+    HAND_TYPES, KING, KNIGHT, LANCE, PAWN, ROOK, SENTE, SILVER,
 };
 use crate::evaluate::{evaluate, piece_value};
 use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network};
@@ -83,6 +84,11 @@ pub struct SearchConfig {
     /// 幅ゼロ探索でα超過が確定した手（再探索中断）も採用するか。
     /// use_partial_root が真のときだけ意味を持つ。
     pub use_partial_root_lower_bound: bool,
+    /// 静止探索入口で駒打ちによる詰み1手を検出するか（候補E）。
+    pub use_qsearch_mate1_drop: bool,
+    /// 詰み1手検出を行う相手玉の安全な逃げ場の上限。
+    /// use_qsearch_mate1_drop が真のときだけ意味を持つ。
+    pub qsearch_mate1_safe_limit: i32,
 }
 
 impl SearchConfig {
@@ -97,6 +103,8 @@ impl SearchConfig {
         use_see_promotion_gain: false,
         use_partial_root: false,
         use_partial_root_lower_bound: false,
+        use_qsearch_mate1_drop: false,
+        qsearch_mate1_safe_limit: 2,
     };
 }
 
@@ -304,11 +312,10 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv14.json"),
     },
-    // Lv15候補（ラウンド42で判定）: 棄却済み小改善2件の束ね。
+    // Lv15: 棄却済み小改善2件の束ね（ラウンド42、EXP-0051で採用）。
     // 王手にならない駒打ちのLMR対象化（EXP-0050、推定+11）と
     // SEE成り増分（EXP-0049、推定+7）を同時に入れる。評価器は
     // Lv14と同じ重み（nnue_weights_lv15.json はLv14重みのコピー）。
-    // 棄却された場合はこの行ごと差し戻す。
     DifficultyLevel {
         search: SearchConfig {
             use_nmp: true,
@@ -321,6 +328,25 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv15.json"),
+    },
+    // Lv16候補（ラウンド43で判定、EXP-0053）: 静止探索入口の
+    // 駒打ち詰み1手検出（候補E、推奨設計）。評価器はLv15と同じ
+    // 重み（nnue_weights_lv16.json はLv15重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 2,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv16.json"),
     },
 ];
 
@@ -1111,6 +1137,14 @@ impl Searcher {
         if stand_pat >= beta {
             return Ok(beta);
         }
+        // 候補E: 駒取りの読みでは拾えない駒打ちの詰み1手を、
+        // 入口で検出する。見つかれば次の手番で相手が詰む距離の
+        // 詰み値を返す（EXP-0053）。
+        if self.config.use_qsearch_mate1_drop
+            && qsearch_mate1_drop(board, self.config.qsearch_mate1_safe_limit).is_some()
+        {
+            return Ok(MATE_SCORE - (ply + 1));
+        }
         if stand_pat > alpha {
             alpha = stand_pat;
         }
@@ -1230,6 +1264,299 @@ impl Searcher {
 }
 
 /// 盤上の駒を取る手かどうかを返す。
+/// マス番号から (筋方向, 段方向) の座標を返す。
+fn sq_xy(sq: usize) -> (i32, i32) {
+    ((sq % 9) as i32, (sq / 9) as i32)
+}
+
+/// 2マス間のチェビシェフ距離（縦横斜めの最大差）を返す。
+fn sq_cheb(a: usize, b: usize) -> i32 {
+    let (ax, ay) = sq_xy(a);
+    let (bx, by) = sq_xy(b);
+    (ax - bx).abs().max((ay - by).abs())
+}
+
+/// 持ち駒として打てる駒種の1マス移動（先手視点。後手は段方向を
+/// 反転する）。将棋の駒の動きの定義そのものである。
+fn drop_step_moves(piece_type: i8) -> &'static [(i32, i32)] {
+    match piece_type {
+        KNIGHT => &[(-1, -2), (1, -2)],
+        SILVER => &[(0, -1), (-1, -1), (1, -1), (-1, 1), (1, 1)],
+        GOLD => &[(0, -1), (-1, -1), (1, -1), (-1, 0), (1, 0), (0, 1)],
+        _ => &[],
+    }
+}
+
+/// 滑り駒（香・角・飛と成り）かどうかを返す。
+fn is_slider(piece_type: i8) -> bool {
+    matches!(piece_type, LANCE | BISHOP | ROOK | 13 | 14)
+}
+
+/// 移動先で強制成りになるかどうかを返す。
+fn forced_promotion(piece_type: i8, color: i8, to: usize) -> bool {
+    let y = (to / 9) as i32;
+    if color == SENTE {
+        ((piece_type == PAWN || piece_type == LANCE) && y == 0) || (piece_type == KNIGHT && y <= 1)
+    } else {
+        ((piece_type == PAWN || piece_type == LANCE) && y == 8) || (piece_type == KNIGHT && y >= 7)
+    }
+}
+
+/// 相手玉の安全な逃げ場（周囲の、守り側の駒がなく攻め側の
+/// 利きもないマス）が limit 以下かを返す（早期打ち切り）。
+fn king_safe_at_most(board: &Board, color: i8, king: usize, limit: i32) -> bool {
+    let (kx, ky) = sq_xy(king);
+    let mut safe = 0;
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let x = kx + dx;
+            let y = ky + dy;
+            if !(0..9).contains(&x) || !(0..9).contains(&y) {
+                continue;
+            }
+            let sq = (y * 9 + x) as usize;
+            if board.squares[sq].signum() != -color && !board.is_attacked(sq, color) {
+                safe += 1;
+                if safe > limit {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// 守り側の逃げ手1手を指して、玉が安全になるかを見る。
+/// 歩打ちで攻め側を詰ませる逃げ手は打ち歩詰めで反則のため除く。
+fn escape_is_legal(board: &mut Board, m: u16, defender: i8, attacker: i8) -> bool {
+    board.make_move(m);
+    let safe = !board.is_attacked(board.king_square(defender), attacker);
+    let pawn_drop_mate = safe
+        && move_is_drop(m)
+        && move_drop_type(m) == PAWN
+        && board.in_check(attacker)
+        && board.legal_moves().is_empty();
+    board.unmake_move();
+    safe && !pawn_drop_mate
+}
+
+/// 王手を受けた守り側に逃げ手があるかを、逃げ手だけを生成して
+/// 調べる（玉の移動、王手駒を取る手、合駒）。
+/// board は候補の王手手を指した直後の局面。
+fn defender_has_escape(board: &mut Board, attacker: i8) -> bool {
+    let defender = -attacker;
+    let king = board.king_square(defender);
+    let (kx, ky) = sq_xy(king);
+    // 玉の移動（王手駒を取る手を含む）。
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let x = kx + dx;
+            let y = ky + dy;
+            if !(0..9).contains(&x) || !(0..9).contains(&y) {
+                continue;
+            }
+            let to = (y * 9 + x) as usize;
+            if board.squares[to].signum() == defender {
+                continue;
+            }
+            let m = pack_move(king as u16, to as u16, false);
+            if escape_is_legal(board, m, defender, attacker) {
+                return true;
+            }
+        }
+    }
+    let checkers = attackers_to(&board.squares, king, attacker);
+    // 両王手では玉の移動しかない。王手駒が1枚の場合だけ
+    // 取る手と合駒を調べる。
+    if checkers.len() != 1 {
+        return false;
+    }
+    let (checker_sq, checker_type) = checkers[0];
+    // 王手駒を玉以外の駒で取る手。
+    for (from, piece_type) in attackers_to(&board.squares, checker_sq, defender) {
+        if piece_type == KING {
+            continue;
+        }
+        let m = pack_move(
+            from as u16,
+            checker_sq as u16,
+            forced_promotion(piece_type, defender, checker_sq),
+        );
+        if escape_is_legal(board, m, defender, attacker) {
+            return true;
+        }
+    }
+    // 合駒: 滑り駒の王手で、王手駒と玉の間に空きマスがある場合。
+    if is_slider(checker_type) {
+        let (cx, cy) = sq_xy(checker_sq);
+        let dx = (kx - cx).signum();
+        let dy = (ky - cy).signum();
+        let mut x = cx + dx;
+        let mut y = cy + dy;
+        while (x, y) != (kx, ky) && (0..9).contains(&x) && (0..9).contains(&y) {
+            let block_sq = (y * 9 + x) as usize;
+            for (from, piece_type) in attackers_to(&board.squares, block_sq, defender) {
+                if piece_type == KING {
+                    continue;
+                }
+                let m = pack_move(
+                    from as u16,
+                    block_sq as u16,
+                    forced_promotion(piece_type, defender, block_sq),
+                );
+                if escape_is_legal(board, m, defender, attacker) {
+                    return true;
+                }
+            }
+            let hand = board.hands[if defender == SENTE { 0 } else { 1 }];
+            for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+                if hand[i] == 0 {
+                    continue;
+                }
+                // 二歩と行き場のない打ちは除く。
+                if piece_type == PAWN
+                    && (0..9).any(|yy| board.squares[yy * 9 + x as usize] == defender * PAWN)
+                {
+                    continue;
+                }
+                if (piece_type == PAWN || piece_type == LANCE)
+                    && ((defender == SENTE && y == 0) || (defender != SENTE && y == 8))
+                {
+                    continue;
+                }
+                if piece_type == KNIGHT
+                    && ((defender == SENTE && y <= 1) || (defender != SENTE && y >= 7))
+                {
+                    continue;
+                }
+                let m = pack_move(DROP_BASE + i as u16, block_sq as u16, false);
+                if escape_is_legal(board, m, defender, attacker) {
+                    return true;
+                }
+            }
+            x += dx;
+            y += dy;
+        }
+    }
+    false
+}
+
+/// 静止探索入口の駒打ち詰み1手検出（候補E、EXP-0053）。
+/// 入口条件（金・銀・桂の持ち駒があり、相手玉の安全な逃げ場が
+/// safe_limit 以下）を満たす場合だけ、相手玉から距離2以内の
+/// マスへ打つ手を候補として調べ、詰み手があれば返す。
+/// 歩打ちは詰みになれば打ち歩詰めで反則のため候補にしない。
+fn qsearch_mate1_drop(board: &mut Board, safe_limit: i32) -> Option<u16> {
+    let color = board.turn;
+    let hand = board.hands[if color == SENTE { 0 } else { 1 }];
+    // HAND_TYPES の並びは [飛, 角, 金, 銀, 桂, 香, 歩]。
+    if hand[2] == 0 && hand[3] == 0 && hand[4] == 0 {
+        return None;
+    }
+    let king = board.king_square(-color);
+    if !king_safe_at_most(board, color, king, safe_limit) {
+        return None;
+    }
+    let (kx, ky) = sq_xy(king);
+    // 候補は固定長バッファに保持し、動的確保を避ける。
+    let mut candidates = [0u16; 64];
+    let mut count = 0usize;
+    for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+        if hand[i] == 0 || piece_type == PAWN {
+            continue;
+        }
+        // 打った駒が相手玉を利かせるマスだけを列挙する。
+        let mut dests = [0usize; 32];
+        let mut dest_count = 0usize;
+        match piece_type {
+            BISHOP | ROOK => {
+                let dirs: &[(i32, i32)] = if piece_type == BISHOP {
+                    &[(-1, -1), (1, -1), (-1, 1), (1, 1)]
+                } else {
+                    &[(0, -1), (0, 1), (-1, 0), (1, 0)]
+                };
+                for &(dx, dy) in dirs {
+                    let (mut x, mut y) = (kx, ky);
+                    loop {
+                        x += dx;
+                        y += dy;
+                        if !(0..9).contains(&x) || !(0..9).contains(&y) {
+                            break;
+                        }
+                        let sq = (y * 9 + x) as usize;
+                        if board.squares[sq] != 0 {
+                            break;
+                        }
+                        dests[dest_count] = sq;
+                        dest_count += 1;
+                    }
+                }
+            }
+            LANCE => {
+                // 香は前方へ利くため、玉の後方の同じ筋だけが候補になる。
+                let mut y = ky;
+                loop {
+                    y += color as i32;
+                    if !(0..9).contains(&y) {
+                        break;
+                    }
+                    let sq = (y * 9 + kx) as usize;
+                    if board.squares[sq] != 0 {
+                        break;
+                    }
+                    dests[dest_count] = sq;
+                    dest_count += 1;
+                }
+            }
+            _ => {
+                for &(dx, dy) in drop_step_moves(piece_type) {
+                    let x = kx - dx;
+                    let y = ky - dy * color as i32;
+                    if (0..9).contains(&x) && (0..9).contains(&y) {
+                        dests[dest_count] = (y * 9 + x) as usize;
+                        dest_count += 1;
+                    }
+                }
+            }
+        }
+        for &to in &dests[..dest_count] {
+            if board.squares[to] != 0 || sq_cheb(to, king) > 2 {
+                continue;
+            }
+            // 行き場のない打ちは除く（桂の最終2段、香の最終段）。
+            let y = (to / 9) as i32;
+            if piece_type == KNIGHT && ((color == SENTE && y <= 1) || (color != SENTE && y >= 7)) {
+                continue;
+            }
+            if piece_type == LANCE && ((color == SENTE && y == 0) || (color != SENTE && y == 8)) {
+                continue;
+            }
+            let m = pack_move(DROP_BASE + i as u16, to as u16, false);
+            if !candidates[..count].contains(&m) && count < candidates.len() {
+                candidates[count] = m;
+                count += 1;
+            }
+        }
+    }
+    for &m in &candidates[..count] {
+        board.make_move(m);
+        let is_mate = !board.is_attacked(board.king_square(color), -color)
+            && board.in_check(-color)
+            && !defender_has_escape(board, color);
+        board.unmake_move();
+        if is_mate {
+            return Some(m);
+        }
+    }
+    None
+}
+
 /// 置換表へ保存する値に変換する。
 ///
 /// 詰みの値は「あと何手で詰むか」を含むため、保存・参照の深さが
@@ -1452,7 +1779,7 @@ mod tests {
     // 対で段階表の同値が崩れないようにする。
     #[test]
     fn difficulty_lv11_search_config_equals_lv10() {
-        assert_eq!(difficulty_count(), 15);
+        assert_eq!(difficulty_count(), 16);
         assert_eq!(difficulty_config(11), difficulty_config(10));
         assert_eq!(
             difficulty_level(11).evaluator,
@@ -1909,6 +2236,97 @@ mod tests {
             assert!(!c.use_see_promotion_gain, "Lv{lv}");
             assert!(!c.use_partial_root, "Lv{lv}");
             assert!(!c.use_partial_root_lower_bound, "Lv{lv}");
+        }
+    }
+
+    // why: Lv16候補はLv15との差分が静止探索入口の詰み1手検出だけ
+    // でなければならない。差分が増えると判定結果の帰属が曖昧になる。
+    #[test]
+    fn difficulty_lv16_candidate_differs_only_by_qsearch_mate1() {
+        assert_eq!(difficulty_count(), 16);
+        let mut expected = difficulty_config(15);
+        expected.use_qsearch_mate1_drop = true;
+        expected.qsearch_mate1_safe_limit = 2;
+        assert_eq!(difficulty_config(16), expected);
+        assert_eq!(
+            difficulty_level(16).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv16.json")
+        );
+        for lv in 1..=15 {
+            assert!(!difficulty_config(lv).use_qsearch_mate1_drop, "Lv{lv}");
+        }
+    }
+
+    // why: 検出器は既知の1手詰み（金打ち）を見つけなければ、
+    // 捕捉率の測定自体が意味を持たないため。
+    #[test]
+    fn qsearch_mate1_finds_gold_drop_mate() {
+        // 安全な逃げ場は4a・6aの2つで入口条件を満たし、G*5bが詰み。
+        let mut board = Board::from_sfen("4k4/9/3GSG3/9/9/9/9/9/4K4 b G 1");
+        assert_eq!(
+            qsearch_mate1_drop(&mut board, 2).map(move_to_usi),
+            Some("G*5b".to_string())
+        );
+        // 代替設計（安全な逃げ場1以下）では入口条件で外れる。
+        assert_eq!(qsearch_mate1_drop(&mut board, 1), None);
+    }
+
+    // why: 打ち歩詰めは反則であり、歩打ちでしか詰まない局面で
+    // 詰みを報告すると偽の詰み報告になるため、報告しないことを固定する。
+    #[test]
+    fn qsearch_mate1_never_reports_pawn_drop_mate() {
+        let mut board = Board::from_sfen("4k4/9/2N1G1N2/9/9/9/9/9/4K4 b P 1");
+        assert_eq!(qsearch_mate1_drop(&mut board, 2), None);
+        assert_eq!(qsearch_mate1_drop(&mut board, 1), None);
+    }
+
+    // why: 初期局面のような詰みのない局面で誤報告しないことが、
+    // 偽報告ゼロの前提になるため。
+    #[test]
+    fn qsearch_mate1_none_at_startpos() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        assert_eq!(qsearch_mate1_drop(&mut board, 2), None);
+    }
+
+    // why: 入口絞り込み（金・銀・桂の持ち駒あり、安全な逃げ場が
+    // 上限以下）が外れた局面では検出を行わないことが、追加コスト
+    // 5%以下という診断結果の前提であるため固定する。
+    #[test]
+    fn qsearch_mate1_gate_blocks_detection() {
+        // 金打ち詰み（G*5b）はあるが、安全な逃げ場が多く入口条件で外れる。
+        let mut board = Board::from_sfen("4k4/9/9/9/9/8B/9/9/4K4 b G 1");
+        assert_eq!(qsearch_mate1_drop(&mut board, 2), None);
+        // 金・銀・桂の持ち駒がない場合も検出を行わない。
+        let mut board = Board::from_sfen("4k4/9/3GSG3/9/9/9/9/9/4K4 b R 1");
+        assert_eq!(qsearch_mate1_drop(&mut board, 2), None);
+    }
+
+    // why: 検出器の報告が素朴な全合法手判定の詰み手一覧に含まれ
+    // ないものは偽の詰み報告であり、探索の正しさを壊す。ランダム
+    // 対局の局面で照合し、誤報告ゼロを固定する（取りこぼしは許す）。
+    #[test]
+    fn qsearch_mate1_never_false_reports_on_random_playouts() {
+        for seed in 1..=6u64 {
+            let moves = random_playout(seed, 200);
+            for ply in (0..=moves.len()).step_by(2) {
+                let mut board = board_after(&moves[..ply]);
+                if board.in_check(board.turn) {
+                    continue;
+                }
+                for limit in [1, 2] {
+                    if let Some(m) = qsearch_mate1_drop(&mut board, limit) {
+                        board.make_move(m);
+                        let is_mate = board.in_check(board.turn) && board.legal_moves().is_empty();
+                        board.unmake_move();
+                        assert!(
+                            is_mate,
+                            "誤報告 seed={seed} ply={ply} limit={limit} move={} sfen={}",
+                            move_to_usi(m),
+                            board.to_sfen()
+                        );
+                    }
+                }
+            }
         }
     }
 
