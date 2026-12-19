@@ -356,7 +356,7 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv16.json"),
     },
-    // Lv17候補（ラウンド44、EXP-0054で判定中）: 静止探索入口の
+    // Lv17（ラウンド44、EXP-0054で採用）: 静止探索入口の
     // 盤上駒詰み1手検出を追加（候補1）。評価器はLv16と同じ重み
     // （nnue_weights_lv17.json はLv16重みのコピー）。
     // 棄却された場合はこの行ごと差し戻す。
