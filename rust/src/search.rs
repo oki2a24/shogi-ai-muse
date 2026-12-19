@@ -2367,6 +2367,133 @@ mod tests {
         assert_eq!(sq_cheb(4, 4), 0);
     }
 
+    // why: 打ち手候補の生成は駒の動きの定義に依存する。定義が
+    // 崩れると詰み手を取りこぼすため、駒種ごとに固定する。
+    #[test]
+    fn drop_step_moves_match_piece_rules() {
+        use crate::board::{GOLD, KNIGHT, SILVER};
+        assert_eq!(drop_step_moves(KNIGHT), &[(-1, -2), (1, -2)]);
+        assert_eq!(
+            drop_step_moves(SILVER),
+            &[(0, -1), (-1, -1), (1, -1), (-1, 1), (1, 1)]
+        );
+        assert_eq!(
+            drop_step_moves(GOLD),
+            &[(0, -1), (-1, -1), (1, -1), (-1, 0), (1, 0), (0, 1)]
+        );
+        assert!(drop_step_moves(crate::board::PAWN).is_empty());
+    }
+
+    // why: 合駒の判定は滑り駒かどうかで分岐する。分類が崩れると
+    // 逃げ手を見落として偽の詰み報告になるため固定する。
+    #[test]
+    fn is_slider_classification() {
+        use crate::board::{BISHOP, DRAGON, GOLD, HORSE, KING, KNIGHT, LANCE, PAWN, ROOK, SILVER};
+        for t in [LANCE, BISHOP, ROOK, HORSE, DRAGON] {
+            assert!(is_slider(t), "{t}");
+        }
+        for t in [PAWN, KNIGHT, SILVER, GOLD, KING] {
+            assert!(!is_slider(t), "{t}");
+        }
+    }
+
+    // why: 逃げ手の生成で強制成りを誤ると、非合法な逃げ手を
+    // 数えたり合法な逃げ手を落としたりして詰み判定が狂うため固定する。
+    #[test]
+    fn forced_promotion_boundaries() {
+        use crate::board::{GOTE, KNIGHT, LANCE, PAWN, SENTE, SILVER};
+        // 先手: 歩・香は1段目（添字0〜8）、桂は1〜2段目で強制成り。
+        assert!(forced_promotion(PAWN, SENTE, 4));
+        assert!(!forced_promotion(PAWN, SENTE, 13));
+        assert!(forced_promotion(LANCE, SENTE, 0));
+        assert!(!forced_promotion(LANCE, SENTE, 9));
+        assert!(forced_promotion(KNIGHT, SENTE, 13));
+        assert!(!forced_promotion(KNIGHT, SENTE, 22));
+        // 後手は逆側。
+        assert!(forced_promotion(PAWN, GOTE, 76));
+        assert!(!forced_promotion(PAWN, GOTE, 67));
+        assert!(forced_promotion(KNIGHT, GOTE, 67));
+        assert!(!forced_promotion(KNIGHT, GOTE, 58));
+        // 銀は強制成りにならない。
+        assert!(!forced_promotion(SILVER, SENTE, 4));
+        assert!(!forced_promotion(SILVER, GOTE, 76));
+    }
+
+    // why: 入口絞り込みの安全な逃げ場の数え方が崩れると、検出の
+    // 追加コストと捕捉率の前提が崩れるため、境界を固定する。
+    #[test]
+    fn king_safe_at_most_counts_safe_squares() {
+        use crate::board::SENTE;
+        // 金・銀・金に囲まれた玉: 安全な逃げ場は4a・6aの2つ。
+        let board = Board::from_sfen("4k4/9/3GSG3/9/9/9/9/9/4K4 b G 1");
+        let king = board.king_square(-SENTE);
+        assert!(king_safe_at_most(&board, SENTE, king, 2));
+        assert!(!king_safe_at_most(&board, SENTE, king, 1));
+        assert!(king_safe_at_most(&board, SENTE, king, 3));
+        // 初期局面の後手玉は安全な逃げ場が多い。
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let king = board.king_square(-SENTE);
+        assert!(!king_safe_at_most(&board, SENTE, king, 2));
+    }
+
+    // why: 候補生成や逃げ手判定の取りこぼしは捕捉率を下げ、逃げ手の
+    // 見落としは偽の詰み報告になる。持ち駒を与えたランダム局面で、
+    // 入口条件を満たし距離2以内の打ち手詰みがある場合は検出器が
+    // 必ず見つけ、報告は常に本物の詰みであることを素朴判定と
+    // 突き合わせて固定する。
+    #[test]
+    fn qsearch_mate1_matches_naive_with_hands_on_random_playouts() {
+        use crate::board::{move_drop_type, move_is_drop, move_to_sq, PAWN, SENTE};
+        let mut mate_positions = 0u64;
+        for seed in 1..=10u64 {
+            let moves = random_playout(seed, 200);
+            for ply in 0..=moves.len() {
+                let mut board = board_after(&moves[..ply]);
+                if board.in_check(board.turn) {
+                    continue;
+                }
+                // 攻め側に一通りの持ち駒を与えて入口条件を満たしやすくする。
+                let idx = if board.turn == SENTE { 0 } else { 1 };
+                board.hands[idx] = [1, 1, 1, 1, 1, 1, 1];
+                let color = board.turn;
+                let king = board.king_square(-color);
+                // 素朴な正解: 合法手のうち相手に合法手がなくなる手。
+                let mut naive_drops = Vec::new();
+                for m in board.legal_moves() {
+                    board.make_move(m);
+                    let is_mate = board.in_check(board.turn) && board.legal_moves().is_empty();
+                    board.unmake_move();
+                    if is_mate
+                        && move_is_drop(m)
+                        && move_drop_type(m) != PAWN
+                        && sq_cheb(move_to_sq(m), king) <= 2
+                    {
+                        naive_drops.push(m);
+                    }
+                }
+                let gate = king_safe_at_most(&board, color, king, 2);
+                let got = qsearch_mate1_drop(&mut board, 2);
+                if let Some(m) = got {
+                    assert!(
+                        naive_drops.contains(&m),
+                        "誤報告 seed={seed} ply={ply} move={} sfen={}",
+                        move_to_usi(m),
+                        board.to_sfen()
+                    );
+                }
+                if gate && !naive_drops.is_empty() {
+                    mate_positions += 1;
+                    assert!(
+                        got.is_some(),
+                        "取りこぼし seed={seed} ply={ply} sfen={}",
+                        board.to_sfen()
+                    );
+                }
+            }
+        }
+        assert!(mate_positions > 0, "前提: 詰み局面が標本に含まれる");
+    }
+
     // why: 王手にならない駒打ちへのLMRは、持ち駒の多い局面で同一深さの
     // ノード数を大きく減らすはずである。削減条件の論理演算が崩れると
     // ノード数が変わるため、無効時・有効時の両方を正確に固定する
