@@ -2330,6 +2330,43 @@ mod tests {
         }
     }
 
+    // why: 静止探索入口で詰み1手を見つけたら、相手が次の手番で
+    // 詰む距離の詰み値を返さなければならない。距離の符号や演算が
+    // 崩れると詰み筋の優劣比較が狂うため、値を正確に固定する。
+    #[test]
+    fn qsearch_mate1_returns_mate_score_at_ply_plus_one() {
+        let mut s = Searcher::default();
+        s.apply_difficulty(16);
+        let mut board = Board::from_sfen("4k4/9/3GSG3/9/9/9/9/9/4K4 b G 1");
+        assert_eq!(
+            s.quiescence(&mut board, -10_000_000, 10_000_000, 0)
+                .unwrap(),
+            MATE_SCORE - 1
+        );
+        assert_eq!(
+            s.quiescence(&mut board, -10_000_000, 10_000_000, 3)
+                .unwrap(),
+            MATE_SCORE - 4
+        );
+        // 検出無効の段階では詰み値にならない。
+        s.apply_difficulty(15);
+        assert!(
+            s.quiescence(&mut board, -10_000_000, 10_000_000, 0)
+                .unwrap()
+                < MATE_SCORE - 1000
+        );
+    }
+
+    // why: 候補を相手玉から距離2以内に限ることが追加コストの前提
+    // であり、距離判定そのものを固定する。
+    #[test]
+    fn sq_cheb_measures_king_distance() {
+        // 5a（添字4）から5c（添字22）は距離2、5d（添字31）は距離3。
+        assert_eq!(sq_cheb(22, 4), 2);
+        assert_eq!(sq_cheb(31, 4), 3);
+        assert_eq!(sq_cheb(4, 4), 0);
+    }
+
     // why: 王手にならない駒打ちへのLMRは、持ち駒の多い局面で同一深さの
     // ノード数を大きく減らすはずである。削減条件の論理演算が崩れると
     // ノード数が変わるため、無効時・有効時の両方を正確に固定する
