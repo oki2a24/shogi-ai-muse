@@ -269,6 +269,9 @@ fn color_index(color: i8) -> usize {
 }
 
 /// 段 y が color 側にとって行き場のなくなる段かを返す。
+/// 製品コードは空きマス列の区間で判定するため、参照実装である
+/// テストだけが使う。
+#[cfg(test)]
 fn is_last_rank(color: i8, y: i32) -> bool {
     if color == SENTE {
         y == 0
@@ -277,7 +280,9 @@ fn is_last_rank(color: i8, y: i32) -> bool {
     }
 }
 
-/// 段 y が桂の行き場のなくなる2段以内かを返す。
+/// 段 y が桂の行き場のなくなる2段以内かを返す。テスト専用
+/// （is_last_rank と同じ理由）。
+#[cfg(test)]
 fn is_last_two_ranks(color: i8, y: i32) -> bool {
     if color == SENTE {
         y <= 1
@@ -749,11 +754,6 @@ impl Board {
         moves.push(pack_move(frm as u16, to as u16, false));
     }
 
-    /// 筋 x に color 側の歩（未成）があるかを返す。二歩判定用。
-    fn file_has_unpromoted_pawn(&self, color: i8, x: usize) -> bool {
-        (0..9).any(|y| self.squares[y * 9 + x] == color * PAWN)
-    }
-
     /// 盤上の駒の移動手（疑似合法）を生成する。
     ///
     /// `captures_only` が真の場合は相手の駒を取る手だけを生成する。
@@ -819,29 +819,58 @@ impl Board {
     ///
     /// 二歩と行き場のない駒の打ちはここで除外する。
     /// 打ち歩詰めは合法手生成の段階で判定する。
+    ///
+    /// 打ち手は駒種の順・マス番号の昇順に生成する。空きマスと
+    /// 二歩判定用の歩のある筋を盤面1回の走査で集めてから駒種ごとに
+    /// 空きマスだけを回すことで、駒種ごとの全マス走査を避ける
+    /// （ラウンド45段階0。生成順は従来と同一）。
     pub fn pseudo_legal_moves(&self, color: i8, moves: &mut Vec<u16>) {
         moves.clear();
         self.pseudo_legal_board_moves(color, moves, false);
         let hand = &self.hands[color_index(color)];
+        if hand.iter().all(|&n| n == 0) {
+            return;
+        }
+        let mut empty_sqs = [0u8; 81];
+        let mut empty_count = 0usize;
+        // 二歩判定用に、自歩（未成）のある筋をビットで持つ。
+        let mut pawn_files: u16 = 0;
+        for (sq, &piece) in self.squares.iter().enumerate() {
+            if piece == EMPTY {
+                empty_sqs[empty_count] = sq as u8;
+                empty_count += 1;
+            } else if piece == color * PAWN {
+                pawn_files |= 1 << (sq % 9);
+            }
+        }
+        let empty_sqs = &empty_sqs[..empty_count];
+        // 行き場のない段は空きマス列の前後の区間として切り出す
+        // （マス番号は段の昇順に並ぶため）。歩・香は最奥の1段、
+        // 桂は最奥の2段を除く。
+        let (last_rank_lo, last_rank_hi) = if color == SENTE {
+            (empty_sqs.partition_point(|&sq| sq < 9), empty_count)
+        } else {
+            (0, empty_sqs.partition_point(|&sq| sq < 72))
+        };
+        let (knight_lo, knight_hi) = if color == SENTE {
+            (empty_sqs.partition_point(|&sq| sq < 18), empty_count)
+        } else {
+            (0, empty_sqs.partition_point(|&sq| sq < 63))
+        };
         for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
             if hand[i] == 0 {
                 continue;
             }
-            for sq in 0..81usize {
-                if self.squares[sq] != EMPTY {
+            let (lo, hi) = match piece_type {
+                PAWN | LANCE => (last_rank_lo, last_rank_hi),
+                KNIGHT => (knight_lo, knight_hi),
+                _ => (0, empty_count),
+            };
+            for &sq in &empty_sqs[lo..hi] {
+                if piece_type == PAWN && pawn_files & (1 << (sq % 9)) != 0 {
                     continue;
                 }
-                let y = (sq / 9) as i32;
-                if (piece_type == PAWN || piece_type == LANCE) && is_last_rank(color, y) {
-                    continue;
-                }
-                if piece_type == KNIGHT && is_last_two_ranks(color, y) {
-                    continue;
-                }
-                if piece_type == PAWN && self.file_has_unpromoted_pawn(color, sq % 9) {
-                    continue;
-                }
-                moves.push(pack_move(DROP_BASE + i as u16, sq as u16, false));
+                moves.push(pack_move(DROP_BASE + i as u16, u16::from(sq), false));
             }
         }
     }
@@ -1470,6 +1499,58 @@ mod tests {
                         return Err(format!(
                             "駒取り列が疑似合法手の抽出と一致しない: color={color} \
                              専用={captures:?} 抽出={expected:?}"
+                        ));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 駒打ち生成の走査削減（ラウンド45段階0）で打ち手の
+    // 取りこぼしや順序変化が起きると、探索木が静かに変わる。
+    // 疑似合法手列の打ち手部分が、駒種×全マスの素朴な走査で作る
+    // 参照列と順序まで完全一致することを、ランダム対局の全局面・
+    // 両色で固定する（二歩・行き場のない駒の除外を含む）。
+    #[test]
+    fn prop_drop_generation_matches_naive_reference() {
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                for color in [SENTE, GOTE] {
+                    let mut pseudo = Vec::new();
+                    board.pseudo_legal_moves(color, &mut pseudo);
+                    let actual: Vec<u16> =
+                        pseudo.into_iter().filter(|&m| move_is_drop(m)).collect();
+                    let hand = &board.hands[color_index(color)];
+                    let mut expected = Vec::new();
+                    for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
+                        if hand[i] == 0 {
+                            continue;
+                        }
+                        for sq in 0..81usize {
+                            if board.squares[sq] != EMPTY {
+                                continue;
+                            }
+                            let y = (sq / 9) as i32;
+                            if (piece_type == PAWN || piece_type == LANCE) && is_last_rank(color, y)
+                            {
+                                continue;
+                            }
+                            if piece_type == KNIGHT && is_last_two_ranks(color, y) {
+                                continue;
+                            }
+                            if piece_type == PAWN
+                                && (0..9).any(|yy| board.squares[yy * 9 + sq % 9] == color * PAWN)
+                            {
+                                continue;
+                            }
+                            expected.push(pack_move(DROP_BASE + i as u16, sq as u16, false));
+                        }
+                    }
+                    if actual != expected {
+                        return Err(format!(
+                            "打ち手列が参照実装と一致しない: color={color} \
+                             実際={actual:?} 参照={expected:?}"
                         ));
                     }
                 }
