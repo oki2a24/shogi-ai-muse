@@ -27,25 +27,35 @@ struct Timeout;
 const TT_SIZE: usize = 1 << 21;
 const TT_MASK: u64 = (TT_SIZE - 1) as u64;
 
+/// 置換表の1エントリ。16バイトに収める（ラウンド45段階0）。
+///
+/// 深さは u8 で保持し、254で飽和させる。前提は探索深さ254以下で
+/// あること。通常経路はこの前提を満たす（既定深さ30、生成系は
+/// 30/64、王手延長でも保存深さはルート深さを超えない）。USIの
+/// `go depth` や探索APIで254を超える深さが指定された場合も、
+/// 飽和により深さが巻き戻ることはなく、深いノードでは置換表の
+/// 打ち切りが効かなくなるだけで探索結果の正しさは保たれる
+/// （その深さ域では従来実装とノード数が変わり得る）。
 #[derive(Clone, Copy)]
 struct TTEntry {
     /// 局面ハッシュ全体。衝突の検出に使う（0は空きを表す）。
     hash: u64,
-    depth: i32,
+    /// 探索深さ（254で飽和）。空きは0で、実エントリ（1以上）より浅い。
+    depth: u8,
     /// 0=exact、1=lower、2=upper。
     flag: u8,
-    value: i32,
     best_move: u16,
+    value: i32,
 }
 
 impl TTEntry {
     /// 空きエントリ。
     const EMPTY: TTEntry = TTEntry {
         hash: 0,
-        depth: -1,
+        depth: 0,
         flag: 0,
-        value: 0,
         best_move: 0,
+        value: 0,
     };
 }
 
@@ -986,7 +996,7 @@ impl Searcher {
         let slot = &self.tt[(board.hash & TT_MASK) as usize];
         if slot.hash == board.hash {
             let e = *slot;
-            if e.depth >= depth {
+            if i32::from(e.depth) >= depth {
                 let tt_value = tt_probe_value(e.value, ply);
                 if e.flag == 0 {
                     return Ok(tt_value);
@@ -1117,13 +1127,14 @@ impl Searcher {
             0
         };
         let slot = &mut self.tt[(board.hash & TT_MASK) as usize];
-        if slot.hash != board.hash || depth >= slot.depth {
+        if slot.hash != board.hash || depth >= i32::from(slot.depth) {
             *slot = TTEntry {
                 hash: board.hash,
-                depth,
+                // 深さ254以下が前提。超えた場合は飽和させ、巻き戻しを防ぐ。
+                depth: depth.min(254) as u8,
                 flag,
-                value: tt_store_value(best_score, ply),
                 best_move: best_move.unwrap_or(0),
+                value: tt_store_value(best_score, ply),
             };
         }
         Ok(best_score)
@@ -2841,13 +2852,17 @@ mod tests {
         assert!(searcher.acc_stack.is_empty());
     }
 
-    // why: 置換表の空エントリの深さは、どの実エントリよりも
-    // 浅くなければならない（深さ比較で空が勝つと未保存の手を
-    // 読んでしまう）。ミューテーション監査（EXP-0027）で
-    // 「-1 の符号を消す」変異が検出漏れになったため固定する。
+    // why: 置換表エントリは16バイトに収める（ラウンド45段階0）。
+    // 表は2^21エントリあり、24バイトだと48MiB・16バイトだと32MiBで、
+    // キャッシュへの収まりが探索速度に効くため、フィールド追加で
+    // 膨らんだらこのテストで検出する。空エントリの深さは実エントリ
+    // （深さ1以上）より浅くなければならない（深さ比較で空が勝つと
+    // 未保存の手を読んでしまう。EXP-0027の検出漏れ対策を継承）。
     #[test]
-    fn tt_empty_entry_has_negative_depth() {
-        assert_eq!(TTEntry::EMPTY.depth, -1);
+    fn tt_entry_is_16_bytes_and_empty_is_shallowest() {
+        assert_eq!(std::mem::size_of::<TTEntry>(), 16);
+        assert_eq!(TTEntry::EMPTY.depth, 0);
+        assert_eq!(TTEntry::EMPTY.hash, 0);
     }
 
     // why: NNUEの差分アキュムレータが、全計算したアキュムレータと
