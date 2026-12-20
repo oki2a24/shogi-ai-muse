@@ -498,12 +498,10 @@ impl Board {
     /// 条件: 玉が敵陣（相手側の3段）に入り、王手されておらず、
     /// 敵陣内の自駒（玉を除く）が10枚以上、持ち点（敵陣内の自駒と
     /// 持ち駒、大駒5点・小駒1点）が先手28点以上／後手27点以上。
-    /// 探索・USIへの組み込みは別途判断するため、ここでは判定のみ。
+    /// 探索の各ノードから呼ばれるため、玉が敵陣にない通常局面では
+    /// 王手判定や盤面走査をせず即座に偽を返す。
     pub fn can_declare_nyugyoku(&self) -> bool {
         let color = self.turn;
-        if self.in_check(color) {
-            return false;
-        }
         let in_camp = |sq: usize| {
             let y = sq / 9;
             if color == SENTE {
@@ -513,6 +511,9 @@ impl Board {
             }
         };
         if !in_camp(self.king_square(color)) {
+            return false;
+        }
+        if self.in_check(color) {
             return false;
         }
         let mut camp_pieces = 0;

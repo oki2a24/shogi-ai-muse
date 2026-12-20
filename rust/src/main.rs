@@ -245,6 +245,11 @@ impl Engine {
     /// 定跡に載っている局面では、探索せずに定跡手を返す。
     /// 探索中は反復深化の各深さで info 行を out へ出す。
     fn go(&mut self, tokens: &[&str], out: &mut impl Write) -> String {
+        // 入玉宣言可能な局面はその時点で勝ち。定跡・探索より優先し、
+        // USIの決まりに従って bestmove win を返す。
+        if self.board.can_declare_nyugyoku() {
+            return "bestmove win".to_string();
+        }
         if let Some(book_move) = book::lookup(&self.board) {
             return format!("bestmove {}", book_move);
         }
@@ -403,6 +408,26 @@ mod tests {
         assert_eq!(
             select_evaluator(hand, false, NnueMode::Quant),
             EvaluatorKind::Handcrafted
+        );
+    }
+
+    // why: 入玉宣言は USI では bestmove win で伝える決まりであり、
+    // 宣言可能な局面で通常の指し手や投了を返すと勝ちを逃すため。
+    #[test]
+    fn go_declares_nyugyoku_win() {
+        let mut engine = Engine::new();
+        engine.set_position(&[
+            "position",
+            "sfen",
+            "1R2K2R1/1B5B1/GGGGGGGGG/9/9/9/9/9/4k4",
+            "b",
+            "-",
+            "1",
+        ]);
+        let mut out: Vec<u8> = Vec::new();
+        assert_eq!(
+            engine.go(&["go", "nodes", "1000"], &mut out),
+            "bestmove win"
         );
     }
 

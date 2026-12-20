@@ -3,6 +3,7 @@
 //! キラー手・履歴による手の並び替え、静止探索のデルタプルーニング、
 //! 王手局面での探索延長。千日手は2回目の出現で打ち切り、連続王手
 //! の場合は王手側の負けとして扱う（repetition_score 参照）。
+//! 入玉宣言可能な局面は手番側の勝ちとして扱う。
 //! Rust版独自の拡張として、取る手の並び替えにSEE（静的交換評価）を
 //! 使う（第8ラウンドで採用）。
 
@@ -742,7 +743,8 @@ impl Searcher {
 
     /// 反復深化で最善手を探し、(手, 手番視点の評価値) を返す。
     ///
-    /// 合法手がない場合は (None, -MATE_SCORE) を返す。
+    /// 合法手がない場合は (None, -MATE_SCORE) を、入玉宣言可能な
+    /// 場合は (None, MATE_SCORE) を返す。
     /// 時間またはノード数の制限に達した場合は、完了した深さの結果を使う。
     /// 制限で打ち切られた場合も、引数の盤面は元の状態のまま返る。
     pub fn search_bestmove(
@@ -770,6 +772,12 @@ impl Searcher {
         self.partial_root_diag = None;
         self.deadline = time_limit.map(|sec| Instant::now() + Duration::from_secs_f64(sec));
         self.node_limit = node_limit;
+        // 入玉宣言可能な局面はその時点で勝ちであり、指し手は
+        // 存在しない。手なしと詰み値を返し、USI側は bestmove win
+        // に変換する。
+        if board.can_declare_nyugyoku() {
+            return (None, MATE_SCORE);
+        }
         let legal = board.legal_moves();
         if legal.is_empty() {
             return (None, -MATE_SCORE);
@@ -991,6 +999,11 @@ impl Searcher {
             if let Some(score) = repetition_score(board, ply) {
                 return Ok(score);
             }
+            // 入玉宣言可能な局面は手番側の勝ち。相手の手番で
+            // 宣言される筋もこの判定で拾う。
+            if board.can_declare_nyugyoku() {
+                return Ok(MATE_SCORE - ply);
+            }
         }
         if depth <= 0 {
             return self.quiescence(board, alpha, beta, ply);
@@ -1152,6 +1165,11 @@ impl Searcher {
         ply: i32,
     ) -> Result<i32, Timeout> {
         self.check_limit()?;
+        // 静止探索の途中でも入玉宣言は成立する（宣言に王手回避は
+        // 含まれないため、王手局面では can_declare が偽になる）。
+        if board.can_declare_nyugyoku() {
+            return Ok(MATE_SCORE - ply);
+        }
         let color = board.turn;
         if board.in_check(color) {
             let moves = board.legal_moves();
@@ -3057,8 +3075,10 @@ mod tests {
                 }
                 let mut searcher = Searcher::default();
                 let (m, _score) = searcher.search_bestmove(&mut board, 2, None, None);
+                // 入玉宣言可能な局面では指し手なし（None）が正しい。
                 assert!(
-                    matches!(m, Some(mv) if legal.contains(&mv)),
+                    matches!(m, Some(mv) if legal.contains(&mv))
+                        || (m.is_none() && board.can_declare_nyugyoku()),
                     "探索が合法手を返さない: seed={seed} ply={ply} move={m:?} moves={}",
                     usi_history(position)
                 );
@@ -3135,6 +3155,53 @@ mod tests {
             score < -300 && score > -MATE_SCORE + 1000,
             "連続王手で引き分けに逃げる評価になっている: score={score}"
         );
+    }
+
+    // why: 入玉宣言可能な局面はその時点で勝ちであり、指し手を
+    // 探す対象ではない。ルートでは手なし（None）と詰み値を返し、
+    // USI側が bestmove win に変換できる形を固定する。
+    #[test]
+    fn search_root_declares_nyugyoku() {
+        // 先手: 敵陣内13枚・29点で宣言可能（board.rsのテスト局面）。
+        let mut board = Board::from_sfen("1R2K2R1/1B5B1/GGGGGGGGG/9/9/9/9/9/4k4 b - 1");
+        let mut searcher = Searcher::default();
+        let (m, score) = searcher.search_bestmove(&mut board, 3, None, None);
+        assert_eq!(m, None);
+        assert_eq!(score, MATE_SCORE);
+    }
+
+    // why: 宣言は相手の手番でも成立するため、探索途中の局面
+    // （通常探索・静止探索のどちらでも）で手番側が宣言可能なら
+    // 詰み値の勝ちとして打ち切らなければならない。これがないと
+    // 相手の宣言勝ちを許す手を選んでしまう。
+    #[test]
+    fn search_nodes_declare_nyugyoku() {
+        // 後手: 敵陣内13枚・27点で宣言可能（board.rsのテスト局面）。
+        let mut board = Board::from_sfen("4K4/9/9/9/9/9/ggggggg2/1b5b1/1r2k2r1 w - 1");
+        let mut searcher = Searcher::default();
+        let score = searcher.negamax(&mut board, 3, -INF, INF, 1, true).unwrap();
+        assert_eq!(score, MATE_SCORE - 1);
+        let score = searcher.quiescence(&mut board, -INF, INF, 2).unwrap();
+        assert_eq!(score, MATE_SCORE - 2);
+    }
+
+    // why: 相手が次の手番で宣言できる局面では、宣言を阻止する手
+    // （点数を下げる駒取り・王手等）を選ばなければならず、阻止
+    // できない場合は詰み値の負けとして評価されることを固定する。
+    #[test]
+    fn search_avoids_opponent_nyugyoku() {
+        // 後手は27点で宣言可能だが手番は先手。先手飛車5eが5gの金を
+        // 取れば後手は26点に落ちて宣言できなくなる。
+        let mut board = Board::from_sfen("4K4/9/9/9/4R4/9/ggggggg2/1b5b1/1r2k2r1 b - 1");
+        let mut searcher = Searcher::default();
+        let (m, score) = searcher.search_bestmove(&mut board, 3, None, None);
+        assert_eq!(m, Some(board.parse_usi_move("5e5g")));
+        assert!(score > -MATE_SCORE + 1000, "score={score}");
+        // 阻止手段がない（先手は玉のみ）場合は宣言を許す負けになる。
+        let mut board = Board::from_sfen("4K4/9/9/9/9/9/ggggggg2/1b5b1/1r2k2r1 b - 1");
+        let mut searcher = Searcher::default();
+        let (_m, score) = searcher.search_bestmove(&mut board, 3, None, None);
+        assert!(score < -MATE_SCORE + 1000, "score={score}");
     }
 
     // why: 同一局面が履歴にない通常局面では千日手判定が発火しては

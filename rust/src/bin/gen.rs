@@ -108,7 +108,14 @@ fn play_game(
         }
         let (bestmove, score) = searcher.search_bestmove(&mut board, 30, None, Some(nodes));
         let Some(mut bestmove) = bestmove else {
-            result = if board.turn == SENTE { 0.0 } else { 1.0 };
+            // 手なしは詰み（負け）と入玉宣言（勝ち）の両方があるため、
+            // スコアの符号で勝敗を決める。
+            let turn_wins = score > 0;
+            result = if (board.turn == SENTE) == turn_wins {
+                1.0
+            } else {
+                0.0
+            };
             break;
         };
         if score < -MATE_SCORE + 1000 {
