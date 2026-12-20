@@ -1,17 +1,17 @@
 ---
 id: EXP-0057
 type: experiment
-status: in-progress
+status: kept
 date: 2026-12-20
 tags: [search, sprt, revalidation]
 keywords: [群再検証, Lv18対Lv15, 小さい採用群]
 components: [rust/src/search.rs, tools/match_sprt.py]
-confidence: medium
+confidence: high
 deciders: [oki2a24, Muse]
 supersedes: null
 superseded_by: null
 related: [EXP-0053, EXP-0054, EXP-0056]
-revisit_when: "群再検証の結果確定時"
+revisit_when: null
 ---
 
 # EXP-0057: 群再検証（Lv18対Lv15）
@@ -47,3 +47,19 @@ EXP-0054候補1でLv17、EXP-0056 V9でLv18）。ADR-0017の群再検証が
   （CPU競合で時間条件を歪めないため）。Lishogiボットに触れない。
   状態は `~/workspace/diag/round46/STATE.md` に残し、状態ファイル
   から再開可能にする。
+
+## 結果（2026-12-20、Mac逐次）
+
+- 選別（固定60kノード、20局）: Lv18 16勝0分4敗（得点率80.0%、
+  先手8勝2敗・後手8勝2敗）。通過。
+- 本判定（300ms/手、SPRT H0: 0／H1: +35 Elo、境界±2.944、
+  上限1,000局）: 97局でH1到達。66勝0分31敗（先手33勝16敗・
+  後手33勝15敗）、得点率68.0%、LLR +3.034、推定+131 Elo。
+- 回収後検証: 局番号連続性、序盤・先後割り当て不一致0件、
+  LLR再計算一致（+3.034）、境界到達は最終97局目のみ。
+  状態ファイルは `~/workspace/diag/round46/revalidation.jsonl`
+  （選別は `revalidation-screening.jsonl`、ログは
+  `revalidation.log`）。
+- 結論: 事前宣言どおり群を確定し、ベースラインをLv18へ前進
+  する。小さい採用群はLv18起点で数え直す（0件）。
+  最強はLv18のまま、新レベル追加なし。
