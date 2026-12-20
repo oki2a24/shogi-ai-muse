@@ -568,6 +568,68 @@ struct RootOutcome {
     lower_bound_only: bool,
 }
 
+/// 段階的順序付けの候補1件。bound は正確なスコア、または
+/// SEE未計算の取る手ではその上限。exact が偽の間は上限で並ぶ。
+struct PickerItem {
+    bound: i64,
+    exact: bool,
+    idx: u32,
+    m: u16,
+    extra: i64,
+}
+
+/// 段階的順序付けの選択器（ラウンド47段階0）。
+///
+/// 上限最大の候補が正確なスコアを持つ時点で、残りの正確な
+/// スコアはその上限以下であり、同点でも元の順序でその候補が
+/// 先に来るため、従来の全手ソートの先頭と一致することが
+/// 保証される。SEE未計算の候補は、その場でSEEを計算する。
+struct MovePicker {
+    items: Vec<PickerItem>,
+}
+
+impl MovePicker {
+    /// 次の手を返す。board は選択器を作った局面（子探索から
+    /// 戻った状態）であること。SEEの遅延計算に使う。
+    fn next(&mut self, board: &Board, config: SearchConfig) -> Option<u16> {
+        loop {
+            // 上限最大の候補を探す。同点は元の列で先のものを優先
+            // する（安定ソートと一致させる）。
+            let mut best: Option<usize> = None;
+            for (i, item) in self.items.iter().enumerate() {
+                let better = match best {
+                    None => true,
+                    Some(b) => {
+                        item.bound > self.items[b].bound
+                            || (item.bound == self.items[b].bound && item.idx < self.items[b].idx)
+                    }
+                };
+                if better {
+                    best = Some(i);
+                }
+            }
+            let best = best?;
+            if self.items[best].exact {
+                return Some(self.items.swap_remove(best).m);
+            }
+            // 上限最大の候補がSEE未計算なら、その場で計算して
+            // 正確なスコアに置き換え、最大の取り直しを行う。
+            let item = &mut self.items[best];
+            let s = if config.use_see_promotion_gain {
+                see_with_promotion_gain(board, item.m)
+            } else {
+                see(board, item.m)
+            } as i64;
+            item.bound = if s >= 0 || !config.demote_losing_captures {
+                item.extra + 10_000_000 + s * 16
+            } else {
+                item.extra + s * 16
+            };
+            item.exact = true;
+        }
+    }
+}
+
 impl Searcher {
     /// 評価関数の種別を差し替える。
     pub fn set_evaluator(&mut self, evaluator: Evaluator) {
@@ -1111,7 +1173,8 @@ impl Searcher {
         let mut best_move = None;
         let mut first = true;
         let mut move_count = 0;
-        for m in self.ordered_moves(board, moves, tt_move, ply) {
+        let mut picker = self.move_picker(board, moves, tt_move, ply);
+        while let Some(m) = picker.next(board, self.config) {
             move_count += 1;
             // LMR（後期手削減）: 並び替えで後ろの方にある静かな手は、
             // まず浅く探索し、αを超えるようなら通常の深さで探索し直す。
@@ -1223,7 +1286,8 @@ impl Searcher {
                 return Ok(-MATE_SCORE + ply);
             }
             let mut best = -INF;
-            for m in self.ordered_moves(board, moves, None, ply) {
+            let mut picker = self.move_picker(board, moves, None, ply);
+            while let Some(m) = picker.next(board, self.config) {
                 self.do_move(board, m);
                 let result = self.quiescence(board, -beta, -alpha, ply + 1);
                 self.undo_move(board);
@@ -1278,7 +1342,8 @@ impl Searcher {
         // 段階0、ビット一致の高速化）。
         let mut captures = Vec::new();
         board.pseudo_legal_captures(color, &mut captures);
-        for m in self.ordered_moves(board, captures, None, ply) {
+        let mut picker = self.move_picker(board, captures, None, ply);
+        while let Some(m) = picker.next(board, self.config) {
             if !move_is_promotion(m) {
                 let victim = board.squares[move_to_sq(m)];
                 if stand_pat + piece_value(victim.abs()) + 200 <= alpha {
@@ -1320,70 +1385,108 @@ impl Searcher {
         killers[0] = m;
     }
 
-    /// 置換表の手、取る手、キラー手、履歴の順に手を優先付けする。
-    fn ordered_moves(
+    /// 段階的順序付けの選択器を作る。SEEを使う取る手は、まず
+    /// 上限（取る駒の価値＋成り増分）だけで並べ、実際に取り出す
+    /// 候補になった時点で初めてSEEを計算する。カットで探索を
+    /// 打ち切るノードでは、残りの取る手のSEE計算を省ける。
+    /// 返す順序は ordered_moves（全手スコア計算＋安定ソート）と
+    /// 同点手の順序まで完全一致する（ラウンド47段階0）。
+    fn move_picker(
         &self,
         board: &Board,
-        mut moves: Vec<u16>,
+        moves: Vec<u16>,
         tt_move: Option<u16>,
         ply: i32,
-    ) -> Vec<u16> {
+    ) -> MovePicker {
         let killers: [u16; 2] = if ply >= 0 && (ply as usize) < self.killers.len() {
             self.killers[ply as usize]
         } else {
             [u16::MAX, u16::MAX]
         };
         let history = &self.history;
-        // キーは比較のたびに計算せず、先に全手分を1回だけ計算する。
-        let mut keyed: Vec<(i64, u16)> = moves
-            .drain(..)
-            .map(|m| {
-                let mut score: i64 = 0;
+        let config = self.config;
+        let items: Vec<PickerItem> = moves
+            .into_iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                // 取る手の加点以外（TT手・キラー手・成り・履歴）は
+                // 安く正確に計算できるため先に確定させる。
+                let mut extra: i64 = 0;
                 if tt_move == Some(m) {
-                    score += 100_000_000;
-                }
-                if !move_is_drop(m) && board.squares[move_to_sq(m)] != 0 {
-                    if self.config.use_see_ordering {
-                        // 取る手はSEE（そのマスでの交換の純損益）で並べる。
-                        // MVV-LVAでは分からない「守られている駒を取る
-                        // 損な手」を後ろに回せる。SEEが負の手は交換で損を
-                        // するため、キラー手や静かな手より後ろに置く
-                        // （この格下げは Difficulty 5 のみ）。
-                        let s = if self.config.use_see_promotion_gain {
-                            see_with_promotion_gain(board, m)
-                        } else {
-                            see(board, m)
-                        } as i64;
-                        if s >= 0 {
-                            score += 10_000_000 + s * 16;
-                        } else if self.config.demote_losing_captures {
-                            score += s * 16;
-                        } else {
-                            score += 10_000_000 + s * 16;
-                        }
-                    } else {
-                        // SEE導入前の並び替え（MVV-LVA）: 取る駒の価値が
-                        // 高く、取る側の駒が安い手ほど前に置く。
-                        let victim = board.squares[move_to_sq(m)];
-                        let attacker = board.squares[move_from_sq(m) as usize];
-                        score += 10_000_000 + piece_value(victim.abs()) as i64 * 16
-                            - piece_value(attacker.abs()) as i64;
-                    }
+                    extra += 100_000_000;
                 }
                 if m == killers[0] {
-                    score += 1_000_000;
+                    extra += 1_000_000;
                 } else if m == killers[1] {
-                    score += 1_000_000 - 1000;
+                    extra += 1_000_000 - 1000;
                 }
                 if move_is_promotion(m) {
-                    score += 100_000;
+                    extra += 100_000;
                 }
-                score += history[m as usize] as i64;
-                (score, m)
+                extra += history[m as usize] as i64;
+                let capture = !move_is_drop(m) && board.squares[move_to_sq(m)] != 0;
+                if capture && config.use_see_ordering {
+                    // SEEの上限は「取る駒の価値＋成り増分」。交換の
+                    // 畳み込み結果が初手の利得を超えることはない。
+                    let victim = board.squares[move_to_sq(m)];
+                    let mut ub = see_value(victim.abs()) as i64;
+                    if config.use_see_promotion_gain && move_is_promotion(m) {
+                        let attacker = board.squares[move_from_sq(m) as usize];
+                        ub += (see_value(promote_to(attacker.abs())) - see_value(attacker.abs()))
+                            as i64;
+                    }
+                    PickerItem {
+                        bound: extra + 10_000_000 + ub * 16,
+                        exact: false,
+                        idx: idx as u32,
+                        m,
+                        extra,
+                    }
+                } else if capture {
+                    // SEE導入前の並び替え（MVV-LVA）は正確に安い。
+                    let victim = board.squares[move_to_sq(m)];
+                    let attacker = board.squares[move_from_sq(m) as usize];
+                    let score = extra + 10_000_000 + piece_value(victim.abs()) as i64 * 16
+                        - piece_value(attacker.abs()) as i64;
+                    PickerItem {
+                        bound: score,
+                        exact: true,
+                        idx: idx as u32,
+                        m,
+                        extra,
+                    }
+                } else {
+                    PickerItem {
+                        bound: extra,
+                        exact: true,
+                        idx: idx as u32,
+                        m,
+                        extra,
+                    }
+                }
             })
             .collect();
-        keyed.sort_by_key(|k| std::cmp::Reverse(k.0));
-        keyed.into_iter().map(|(_, m)| m).collect()
+        // 並べ替えはしない。取り出し時に上限最大の候補を走査で
+        // 探す（カットで打ち切るノードではソート自体が無駄になる）。
+        MovePicker { items }
+    }
+
+    /// 置換表の手、取る手、キラー手、履歴の順に並べた全手を返す。
+    /// ルート探索のように全手が要る場合に使う。探索内部では
+    /// move_picker で遅延評価する。
+    fn ordered_moves(
+        &self,
+        board: &Board,
+        moves: Vec<u16>,
+        tt_move: Option<u16>,
+        ply: i32,
+    ) -> Vec<u16> {
+        let mut picker = self.move_picker(board, moves, tt_move, ply);
+        let mut ordered = Vec::with_capacity(picker.items.len());
+        while let Some(m) = picker.next(board, self.config) {
+            ordered.push(m);
+        }
+        ordered
     }
 }
 
@@ -3289,6 +3392,60 @@ mod tests {
                     ordered.sort_unstable();
                     if ordered != expected {
                         return Err(format!("並び替えで手の集合が変わる: config={config:?}"));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: 段階的順序付け（SEE遅延評価の最大値選択）は、従来の
+    // 全手スコア計算＋安定ソートと同点手の順序まで完全一致しな
+    // ければビット完全にならない。ランダム局面で、設定・TT手・
+    // キラー手・履歴を変えて列全体の一致を保証する。
+    #[test]
+    fn prop_move_picker_matches_ordered_moves() {
+        let configs = [
+            SearchConfig::BASE,
+            SearchConfig {
+                use_see_ordering: true,
+                demote_losing_captures: true,
+                use_see_promotion_gain: true,
+                ..SearchConfig::BASE
+            },
+            SearchConfig {
+                use_see_ordering: true,
+                ..SearchConfig::BASE
+            },
+        ];
+        // 置換表の確保が重いため、探索器は局面ごとに作らない。
+        let mut searchers: Vec<Searcher> = configs
+            .iter()
+            .map(|&config| Searcher {
+                config,
+                ..Searcher::default()
+            })
+            .collect();
+        for seed in 1..=8 {
+            check_playout(seed, 200, |board| {
+                let legal = board.legal_moves();
+                if legal.is_empty() {
+                    return Ok(());
+                }
+                for (&config, searcher) in configs.iter().zip(searchers.iter_mut()) {
+                    searcher.record_killer(0, legal[legal.len() / 2]);
+                    searcher.history[legal[legal.len() / 3] as usize] = 12345;
+                    let tt = Some(legal[legal.len() / 4]);
+                    let expected = searcher.ordered_moves(board, legal.clone(), tt, 0);
+                    let mut picker = searcher.move_picker(board, legal.clone(), tt, 0);
+                    let mut got = Vec::new();
+                    while let Some(m) = picker.next(board, config) {
+                        got.push(m);
+                    }
+                    if got != expected {
+                        return Err(format!(
+                            "段階的順序付けが従来順序と一致しない: config={config:?}"
+                        ));
                     }
                 }
                 Ok(())
