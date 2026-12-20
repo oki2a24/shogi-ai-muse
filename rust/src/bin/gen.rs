@@ -98,6 +98,8 @@ fn play_game(
         }
         let m = legal[rng.below(legal.len())];
         board.make_move(m);
+        // 千日手判定のため、対局履歴の王手状態を確定させる。
+        board.resolve_check_history();
     }
     let mut result = 0.5;
     for ply in 0..200 {
