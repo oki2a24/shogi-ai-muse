@@ -3462,12 +3462,23 @@ mod tests {
             difficulty_level(19).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json")
         );
-        let mut board = Board::from_sfen("4k4/9/9/9/4R4/9/9/9/4K4 b - 1");
+        let mut board = Board::from_sfen("4k4/9/9/9/3R5/9/9/9/4K4 b - 1");
         let mut s = Searcher::default();
         s.apply_difficulty(19);
         let score = s.negamax(&mut board, 2, -1, 0, 1, true).unwrap();
         assert!(score >= 0);
         assert_eq!(s.nodes, 1);
+        // 境界: 静的評価−100×深さ == β ちょうどで切り、戻り値は
+        // その値そのもの。1点でもβが高いと切らない。
+        let ev = s.eval(&board);
+        let beta = ev - 200;
+        s.nodes = 0;
+        let score = s.negamax(&mut board, 2, beta - 1, beta, 1, true).unwrap();
+        assert_eq!(score, beta);
+        assert_eq!(s.nodes, 1);
+        s.nodes = 0;
+        let _ = s.negamax(&mut board, 2, beta, beta + 1, 1, true).unwrap();
+        assert!(s.nodes > 1);
     }
 
     // why: 段階的順序付け（SEE遅延評価の最大値選択）は、従来の
