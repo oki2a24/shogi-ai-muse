@@ -996,13 +996,14 @@ impl Searcher {
     ) -> Result<i32, Timeout> {
         self.check_limit()?;
         if ply > 0 {
-            if let Some(score) = repetition_score(board, ply) {
-                return Ok(score);
-            }
             // 入玉宣言可能な局面は手番側の勝ち。相手の手番で
-            // 宣言される筋もこの判定で拾う。
+            // 宣言される筋もこの判定で拾う。宣言は千日手が成立する
+            // 前に手番側が行えるため、千日手判定より優先する。
             if board.can_declare_nyugyoku() {
                 return Ok(MATE_SCORE - ply);
+            }
+            if let Some(score) = repetition_score(board, ply) {
+                return Ok(score);
             }
         }
         if depth <= 0 {
