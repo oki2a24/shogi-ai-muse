@@ -3364,6 +3364,36 @@ mod tests {
         assert_eq!(repetition_score(&mut board, 4), Some(-MATE_SCORE + 4));
     }
 
+    // why: 連続王手の帰属は王手側が後手の場合も、循環区間の開始
+    // 位置（履歴の添字）が奇数の場合も正しくなければならない。
+    // 帰属を取り違えると反則負けと引き分け・勝敗が入れ替わるため
+    // （ラウンド46ミューテーションで検出漏れだった範囲）。
+    #[test]
+    fn repetition_perpetual_check_gote_and_odd_offset() {
+        // 後手飛車2eが先手玉2hに王手。▲1h玉 △1e飛（王手）
+        // ▲2h玉 △2e飛（王手）で戻る。後手の手はすべて王手なので
+        // 後手の反則負け、手番の先手視点では詰み値の勝ち。
+        let mut board = board_after_usi(
+            "4k4/9/9/9/7r1/9/9/7K1/9 b - 1",
+            &["2h1h", "2e1e", "1h2h", "1e2e"],
+        );
+        assert_eq!(repetition_score(&mut board, 4), Some(MATE_SCORE - 4));
+        // 同じ後手連続王手を先手番の局面から始めた場合は、手番視点
+        // では詰み値の負けになる。
+        let mut board = board_after_usi(
+            "4k4/9/9/9/7r1/9/9/8K/9 w - 1",
+            &["2e1e", "1h2h", "1e2e", "2h1h"],
+        );
+        assert_eq!(repetition_score(&mut board, 4), Some(-MATE_SCORE + 4));
+        // 循環区間の開始が履歴の奇数添字の場合: 先に無関係な1手を
+        // 指してから先手連続王手の循環に入る。
+        let mut board = board_after_usi(
+            "9/7k1/9/9/7R1/9/9/9/4K4 b - 1",
+            &["5i5h", "2b1b", "2e1e", "1b2b", "1e2e"],
+        );
+        assert_eq!(repetition_score(&mut board, 5), Some(MATE_SCORE - 5));
+    }
+
     // why: 王手を含む循環でも、王手側の手に王手でない手が混ざれば
     // 連続王手には当たらず通常の千日手（引き分け）であるため、
     // 「すべて王手」の条件を取り違えないことを固定する。
