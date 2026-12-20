@@ -865,25 +865,119 @@ impl Board {
         false
     }
 
+    /// color 側の玉に対してピンされている自駒のマス一覧を返す。
+    ///
+    /// 玉から8方向へ進み、最初に当たった自駒の背後に、その方向へ
+    /// 滑って利く敵駒（縦横は飛・龍、斜めは角・馬、香は敵の前方から
+    /// 玉へ向かう縦方向のみ）があれば、その自駒はピンされている。
+    /// ピンされていない駒を動かしても、敵の滑り駒の利きが新たに
+    /// 玉へ通ることはない（1マス駒と桂の利きは遮断で変わらない）。
+    fn pinned_squares(&self, color: i8) -> [bool; 81] {
+        let king_sq = self.king_square(color);
+        let kx = (king_sq % 9) as i32;
+        let ky = (king_sq / 9) as i32;
+        let mut pinned = [false; 81];
+        for (dx, dy) in [
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (-1, 0),
+            (1, 0),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+        ] {
+            let mut candidate: Option<usize> = None;
+            let (mut x, mut y) = (kx + dx, ky + dy);
+            while (0..9).contains(&x) && (0..9).contains(&y) {
+                let sq = (y * 9 + x) as usize;
+                let piece = self.squares[sq];
+                if piece != EMPTY {
+                    match candidate {
+                        None => {
+                            if (piece > 0) != (color > 0) {
+                                // 敵駒が先に当たればピンはない。
+                                break;
+                            }
+                            candidate = Some(sq);
+                        }
+                        Some(cand) => {
+                            if (piece > 0) != (color > 0) {
+                                let piece_type = piece.abs();
+                                let slides_here = if dx != 0 && dy != 0 {
+                                    piece_type == BISHOP || piece_type == HORSE
+                                } else if dx != 0 {
+                                    piece_type == ROOK || piece_type == DRAGON
+                                } else {
+                                    piece_type == ROOK
+                                        || piece_type == DRAGON
+                                        // 香は敵の前方へ滑るため、玉から見て
+                                        // 敵の前方と反対側にある場合だけ利く。
+                                        || (piece_type == LANCE && dy == -(color as i32))
+                                };
+                                if slides_here {
+                                    pinned[cand] = true;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                x += dx;
+                y += dy;
+            }
+        }
+        pinned
+    }
+
     /// 手番側の合法手の一覧を返す。打ち歩詰めもここで除外する。
     ///
-    /// 非王手局面での歩以外の駒打ちは、空きマスへの自駒追加が敵の
-    /// 利きを新たに自玉へ通さないため常に合法であり、着手と自玉安全
-    /// 確認を省略する（ラウンド41段階0、ビット一致の高速化）。歩打ちは
-    /// 打ち歩詰め判定が要るため省略しない。王手判定は最初の対象手で
-    /// 一度だけ行う。
+    /// 非王手局面では、着手と自玉安全確認を省略できる手が多い
+    /// （ラウンド41・45段階0、ビット一致の高速化）。
+    /// - 駒打ちは空きマスへの自駒追加であり、敵の利きを新たに自玉へ
+    ///   通さないため常に自玉安全である。歩打ちだけは打ち歩詰めの
+    ///   判定が要るが、それも相手玉の正面に打って王手になる場合に
+    ///   限られる。
+    /// - 盤上の駒の移動は、玉自身の移動とピンされた駒の移動を除き、
+    ///   敵の滑り駒の利きを新たに自玉へ通すことがないため自玉安全
+    ///   である（pinned_squares 参照）。
+    ///
+    /// 王手局面では全手に着手と自玉安全確認を行う。
     pub fn legal_moves(&mut self) -> Vec<u16> {
         let color = self.turn;
         let mut pseudo = Vec::new();
         self.pseudo_legal_moves(color, &mut pseudo);
         let mut result = Vec::new();
-        let mut in_check_now: Option<bool> = None;
+        let in_check = self.in_check(color);
+        let pinned = if in_check {
+            [false; 81]
+        } else {
+            self.pinned_squares(color)
+        };
+        let king_sq = self.king_square(color);
+        // 歩打ちが王手になるのは相手玉の正面のマスに打つ場合だけ。
+        let opp_king_sq = self.king_square(-color);
+        let pawn_check_sq = {
+            let y = (opp_king_sq / 9) as i32 + color as i32;
+            if (0..9).contains(&y) {
+                Some((y as usize) * 9 + opp_king_sq % 9)
+            } else {
+                None
+            }
+        };
         for m in pseudo {
-            if move_is_drop(m) && move_drop_type(m) != PAWN {
-                let in_check = *in_check_now.get_or_insert_with(|| self.in_check(color));
-                if !in_check {
-                    result.push(m);
-                    continue;
+            if !in_check {
+                if move_is_drop(m) {
+                    if move_drop_type(m) != PAWN || Some(move_to_sq(m)) != pawn_check_sq {
+                        result.push(m);
+                        continue;
+                    }
+                } else {
+                    let frm = move_from_sq(m) as usize;
+                    if frm != king_sq && !pinned[frm] {
+                        result.push(m);
+                        continue;
+                    }
                 }
             }
             self.make_move(m);
@@ -1384,11 +1478,12 @@ mod tests {
         }
     }
 
-    // why: 非王手局面での歩以外の駒打ちは合法性判定を省略する
-    // （ラウンド41段階0）ため、合法手列が全手に着手・自玉安全確認・
-    // 打ち歩詰め判定を行う素朴な参照実装と順序まで完全一致することを
-    // ランダム対局の全局面で固定する。王手局面への誤適用（反則手の
-    // 混入）もこの一致で検出する。
+    // why: 非王手局面では駒打ちとピンされていない駒の移動について
+    // 合法性判定を省略する（ラウンド41・45段階0）ため、合法手列が
+    // 全手に着手・自玉安全確認・打ち歩詰め判定を行う素朴な参照実装と
+    // 順序まで完全一致することをランダム対局の全局面で固定する。
+    // 王手局面への誤適用（反則手の混入）やピンの見落としもこの一致で
+    // 検出する。
     #[test]
     fn prop_legal_moves_match_brute_force_reference() {
         for seed in 1..=8 {
@@ -1437,6 +1532,60 @@ mod tests {
             .collect();
         assert!(!legal.contains(&"P*5b".to_string()), "{legal:?}");
         assert!(legal.contains(&"P*5d".to_string()), "{legal:?}");
+    }
+
+    // why: ピンされた駒（自玉と敵の滑り駒の間にある駒）の合法性は
+    // 移動方向で決まる。ピン判定で合法性テストを省略する高速化
+    // （ラウンド45段階0）が、ピン駒の横移動を合法にしたり、ピンの
+    // 線上移動・ピン駒による敵駒捕獲を違法にしたりしないよう、
+    // 縦・斜め・香の各ピンと、香が逆向きでピンにならない場合を固定する。
+    #[test]
+    fn pinned_pieces_legal_moves() {
+        let legal_usi = |sfen: &str| -> Vec<String> {
+            Board::from_sfen(sfen)
+                .legal_moves()
+                .iter()
+                .map(|m| move_to_usi(*m))
+                .collect()
+        };
+        // 飛の縦ピン: 先手飛5hは5筋の移動と敵飛の捕獲のみ合法。
+        let legal = legal_usi("4k4/9/9/9/4r4/9/9/4R4/4K4 b - 1");
+        assert!(legal.contains(&"5h5e".to_string()), "{legal:?}");
+        assert!(legal.contains(&"5h5g".to_string()), "{legal:?}");
+        assert!(!legal.contains(&"5h4h".to_string()), "{legal:?}");
+        // 角の斜めピン: 先手桂6hはどちらの跳び先も斜め線を離れるため
+        // 合法手が1つもない。
+        let legal = legal_usi("4k4/9/9/9/9/1b7/9/3N5/4K4 b - 1");
+        assert!(!legal.iter().any(|m| m.starts_with("6h")), "{legal:?}");
+        // 香のピン: 後手香5aと先手玉5iの間の先手金5hは、5筋上への
+        // 移動のみ合法。
+        let legal = legal_usi("4l3k/9/9/9/9/9/9/4G4/4K4 b - 1");
+        assert!(legal.contains(&"5h5g".to_string()), "{legal:?}");
+        assert!(!legal.contains(&"5h4h".to_string()), "{legal:?}");
+        // 逆向きの香はピンにならない: 先手玉5eの後ろの金5fは横へ
+        // 動ける（後手香5iの利きは盤外向き）。
+        let legal = legal_usi("4k4/9/9/9/4K4/4G4/9/9/4l4 b - 1");
+        assert!(legal.contains(&"5f4f".to_string()), "{legal:?}");
+        // 後手側の香ピンも向きを対称に扱う: 先手香5iと後手玉5aの間の
+        // 後手金5bは5筋上への移動のみ合法。
+        let legal = legal_usi("4k4/4g4/9/9/9/9/9/9/K3L4 w - 1");
+        assert!(legal.contains(&"5b5c".to_string()), "{legal:?}");
+        assert!(!legal.contains(&"5b4b".to_string()), "{legal:?}");
+    }
+
+    // why: 非王手局面の歩打ちで打ち歩詰め判定が要るのは、相手玉の
+    // 正面に打って王手になる場合だけである。判定省略の高速化
+    // （ラウンド45段階0）が、詰みでない歩打ち王手まで除外しない
+    // ことを固定する。
+    #[test]
+    fn pawn_drop_check_not_mate_is_legal() {
+        let mut board = Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b P 1");
+        let legal: Vec<String> = board
+            .legal_moves()
+            .iter()
+            .map(|m| move_to_usi(*m))
+            .collect();
+        assert!(legal.contains(&"P*5b".to_string()), "{legal:?}");
     }
 
     // why: 手順が違っても同じ局面は同じハッシュになることが
