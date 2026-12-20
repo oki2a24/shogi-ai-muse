@@ -399,7 +399,7 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv17.json"),
     },
-    // Lv18候補（ラウンド46候補1(a) V9、EXP-0056で判定中）:
+    // Lv18（ラウンド46候補1(a) V9、EXP-0056で採用）:
     // 静止探索入口の詰み1手検出を緩和する。打ち手は持ち駒条件を
     // 撤廃し安全な逃げ場3以下、盤上駒は逃げ場2以下・移動先は
     // 相手玉から距離1以内。評価器はLv17と同じ重み
