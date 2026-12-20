@@ -775,6 +775,7 @@ impl Searcher {
         // 入玉宣言可能な局面はその時点で勝ちであり、指し手は
         // 存在しない。手なしと詰み値を返し、USI側は bestmove win
         // に変換する。
+        board.resolve_check_history();
         if board.can_declare_nyugyoku() {
             return (None, MATE_SCORE);
         }
@@ -1031,7 +1032,16 @@ impl Searcher {
         if moves.is_empty() {
             return Ok(-MATE_SCORE + ply);
         }
-        let in_check_now = board.in_check(board.turn);
+        // 子を探索するノードは千日手の循環区間の要素になり得るため、
+        // ここで王手状態を確定させる。従来も in_check_now のために
+        // 同じ判定をしていた箇所であり、追加コストはない。
+        board.resolve_check_history();
+        let in_check_now = board
+            .check_history
+            .last()
+            .copied()
+            .flatten()
+            .unwrap_or(false);
         let mut depth = depth;
         if in_check_now {
             depth += 1;
@@ -1721,11 +1731,14 @@ fn tt_probe_value(value: i32, ply: i32) -> i32 {
 /// 返す。それ以外は引き分け0点。両者とも全手王手の場合は
 /// ルール上未定義（手順として存在しないと見られている）のため
 /// 引き分けとして扱う。
-fn repetition_score(board: &Board, ply: i32) -> Option<i32> {
-    let history = &board.history;
-    let prev = history[..history.len() - 1]
+fn repetition_score(board: &mut Board, ply: i32) -> Option<i32> {
+    let prev = board.history[..board.history.len() - 1]
         .iter()
         .rposition(|&h| h == board.hash)?;
+    // 現在局面の王手状態は区間の最後の手の判定に必要。繰り返しが
+    // ある場合にだけ確定させる（通常ノードでは判定しない）。
+    board.resolve_check_history();
+    let history = &board.history;
     // 循環区間の各手について、着手側と王手だったかを集計する。
     // 区間開始局面の手番は現在局面と同じ（ハッシュに手番を含む）
     // ため、着手側は現在手番から交互に決まる。王手だったかは
@@ -1740,7 +1753,9 @@ fn repetition_score(board: &Board, ply: i32) -> Option<i32> {
             1
         };
         moved[idx] = true;
-        if !board.check_history.get(i + 1).copied().unwrap_or(false) {
+        // 未確定（None）の局面は王手でないものとして扱う。その区間は
+        // 連続王手と判定されず、従来どおり引き分けに落ちる。
+        if board.check_history.get(i + 1).copied().flatten() != Some(true) {
             all_check[idx] = false;
         }
     }
@@ -3093,6 +3108,7 @@ mod tests {
         for usi in moves {
             let m = board.parse_usi_move(usi);
             board.make_move(m);
+            board.resolve_check_history();
         }
         board
     }
@@ -3107,19 +3123,19 @@ mod tests {
         // △1b玉 ▲1e飛（王手）△2b玉 ▲2e飛（王手）で元の局面に戻る。
         // 先手の手はすべて王手なので先手の負け。手番は後手のため
         // 手番視点では詰み値の勝ちになる。
-        let board = board_after_usi(
+        let mut board = board_after_usi(
             "9/7k1/9/9/7R1/9/9/9/4K4 w - 1",
             &["2b1b", "2e1e", "1b2b", "1e2e"],
         );
-        assert_eq!(repetition_score(&board, 4), Some(MATE_SCORE - 4));
+        assert_eq!(repetition_score(&mut board, 4), Some(MATE_SCORE - 4));
         // 同じ循環を先手番の局面（△1b玉の直後）から始めた場合も、
         // 王手側は先手であり、手番視点では詰み値の負けになる。
         // 連続王手の成立は千日手が成立した手番によらない。
-        let board = board_after_usi(
+        let mut board = board_after_usi(
             "9/8k/9/9/7R1/9/9/9/4K4 b - 1",
             &["2e1e", "1b2b", "1e2e", "2b1b"],
         );
-        assert_eq!(repetition_score(&board, 4), Some(-MATE_SCORE + 4));
+        assert_eq!(repetition_score(&mut board, 4), Some(-MATE_SCORE + 4));
     }
 
     // why: 王手を含む循環でも、王手側の手に王手でない手が混ざれば
@@ -3128,17 +3144,17 @@ mod tests {
     #[test]
     fn repetition_with_non_check_move_is_draw() {
         // ▲3e飛（王手でない）△1b玉 ▲2e飛（王手）△2b玉で戻る循環。
-        let board = board_after_usi(
+        let mut board = board_after_usi(
             "9/7k1/9/9/7R1/9/9/9/4K4 b - 1",
             &["2e3e", "2b1b", "3e2e", "1b2b"],
         );
-        assert_eq!(repetition_score(&board, 4), Some(0));
+        assert_eq!(repetition_score(&mut board, 4), Some(0));
         // 王手を全く含まない循環も引き分け。
-        let board = board_after_usi(
+        let mut board = board_after_usi(
             "4k4/9/9/9/9/9/9/9/R3K4 b - 1",
             &["9i9h", "5a5b", "9h9i", "5b5a"],
         );
-        assert_eq!(repetition_score(&board, 4), Some(0));
+        assert_eq!(repetition_score(&mut board, 4), Some(0));
     }
 
     // why: 判定関数の正しさだけでなく、探索が連続王手の循環を
@@ -3209,9 +3225,9 @@ mod tests {
     // ならず、探索結果が変わらないことの前提になるため。
     #[test]
     fn repetition_none_without_repeat() {
-        let board = Board::from_sfen(STARTPOS_SFEN);
-        assert_eq!(repetition_score(&board, 0), None);
-        let board = board_after_usi(STARTPOS_SFEN, &["7g7f", "3c3d"]);
-        assert_eq!(repetition_score(&board, 2), None);
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        assert_eq!(repetition_score(&mut board, 0), None);
+        let mut board = board_after_usi(STARTPOS_SFEN, &["7g7f", "3c3d"]);
+        assert_eq!(repetition_score(&mut board, 2), None);
     }
 }

@@ -187,6 +187,8 @@ impl Engine {
             while idx < tokens.len() {
                 let m = self.board.parse_usi_move(tokens[idx]);
                 self.board.make_move(m);
+                // 千日手判定のため、対局履歴の王手状態を確定させる。
+                self.board.resolve_check_history();
                 idx += 1;
             }
         }
