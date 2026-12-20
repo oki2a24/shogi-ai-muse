@@ -312,6 +312,9 @@ pub struct Board {
     pub king_sqs: [usize; 2],
     /// 初期局面から現在までのハッシュ履歴。千日手判定に使う。
     pub history: Vec<u64>,
+    /// history と並行する、各局面で手番側が王手されているか。
+    /// 連続王手千日手の判定（循環区間の手がすべて王手か）に使う。
+    pub check_history: Vec<bool>,
     undo: Vec<(u16, i8)>,
 }
 
@@ -326,6 +329,7 @@ impl Default for Board {
             hash: 0,
             king_sqs: [0, 0],
             history: vec![0],
+            check_history: vec![false],
             undo: Vec::new(),
         }
     }
@@ -398,6 +402,7 @@ impl Board {
             board.king_sqs[color_index(color)] =
                 board.squares.iter().position(|&p| p == target).unwrap_or(0);
         }
+        board.check_history = vec![board.in_check(board.turn)];
         board
     }
 
@@ -1078,6 +1083,7 @@ impl Board {
         }
         self.undo.push((m, captured));
         self.history.push(self.hash);
+        self.check_history.push(self.in_check(self.turn));
     }
 
     /// ヌルムーブ（手番だけを渡す）を行う。unmake_move で取り消せる。
@@ -1092,12 +1098,14 @@ impl Board {
         }
         self.undo.push((NULL_MOVE, EMPTY));
         self.history.push(self.hash);
+        self.check_history.push(self.in_check(self.turn));
     }
 
     /// 直前の make_move（または make_null_move）を取り消す。
     pub fn unmake_move(&mut self) {
         let (m, captured) = self.undo.pop().unwrap();
         self.history.pop();
+        self.check_history.pop();
         let color = -self.turn;
         if color == GOTE {
             self.move_number -= 1;
@@ -1795,6 +1803,31 @@ mod tests {
         board.unmake_move();
         assert_eq!(board.hash, h0);
         assert_eq!(board.turn, SENTE);
+    }
+
+    // why: 連続王手千日手の判定は「その局面で手番側が王手されて
+    // いるか」の履歴に依存するため、着手・取り消し・ヌルムーブで
+    // ハッシュ履歴と並行して正しく積み下ろしされることを固定する。
+    #[test]
+    fn check_history_tracks_in_check() {
+        // 後手玉2b、先手飛車2e。後手番で王手されている局面から始める。
+        let mut board = Board::from_sfen("9/7k1/9/9/7R1/9/9/9/4K4 w - 1");
+        assert_eq!(board.check_history, vec![true]);
+        // △1b玉（王手解除）▲1e飛（王手）△2b玉 ▲2e飛（王手）。
+        for usi in ["2b1b", "2e1e", "1b2b", "1e2e"] {
+            let m = board.parse_usi_move(usi);
+            board.make_move(m);
+        }
+        assert_eq!(board.check_history, vec![true, false, true, false, true]);
+        assert_eq!(board.check_history.len(), board.history.len());
+        board.unmake_move();
+        assert_eq!(board.check_history, vec![true, false, true, false]);
+        // ヌルムーブでは盤面が変わらないため、王手状態は手番の
+        // 入れ替わりで決まる（先手玉は王手されていない）。
+        board.make_null_move();
+        assert_eq!(board.check_history.last(), Some(&false));
+        board.unmake_move();
+        assert_eq!(board.check_history, vec![true, false, true, false]);
     }
 
     // why: 入玉宣言は条件をすべて満たしたときだけ成立する実戦ルールであり、

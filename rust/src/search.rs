@@ -1,7 +1,8 @@
 //! 探索（Rust版）。Python版 search.py と同じアルゴリズム・同じ定数で
 //! 実装する: ネガマックス+αβ、PVS、静止探索、置換表、反復深化、
 //! キラー手・履歴による手の並び替え、静止探索のデルタプルーニング、
-//! 王手局面での探索延長、千日手は2回目の出現を引き分けとして扱う。
+//! 王手局面での探索延長。千日手は2回目の出現で打ち切り、連続王手
+//! の場合は王手側の負けとして扱う（repetition_score 参照）。
 //! Rust版独自の拡張として、取る手の並び替えにSEE（静的交換評価）を
 //! 使う（第8ラウンドで採用）。
 
@@ -986,8 +987,10 @@ impl Searcher {
         allow_null: bool,
     ) -> Result<i32, Timeout> {
         self.check_limit()?;
-        if ply > 0 && board.history.iter().filter(|&&h| h == board.hash).count() >= 2 {
-            return Ok(0);
+        if ply > 0 {
+            if let Some(score) = repetition_score(board, ply) {
+                return Ok(score);
+            }
         }
         if depth <= 0 {
             return self.quiescence(board, alpha, beta, ply);
@@ -1686,6 +1689,56 @@ fn tt_probe_value(value: i32, ply: i32) -> i32 {
         value + ply
     } else {
         value
+    }
+}
+
+/// 現在局面が履歴中の同一局面の繰り返し（千日手）なら、その値を
+/// 手番視点で返す。繰り返しでなければ None。
+///
+/// 実戦ルールでは同一局面4回で千日手となるが、探索では2回目の
+/// 出現で打ち切る（従来どおりの簡略化）。循環区間（直近の同一
+/// 局面から現在まで）で片方の手がすべて王手なら連続王手の
+/// 千日手であり、王手をかけ続けた側の反則負けとして詰み値を
+/// 返す。それ以外は引き分け0点。両者とも全手王手の場合は
+/// ルール上未定義（手順として存在しないと見られている）のため
+/// 引き分けとして扱う。
+fn repetition_score(board: &Board, ply: i32) -> Option<i32> {
+    let history = &board.history;
+    let prev = history[..history.len() - 1]
+        .iter()
+        .rposition(|&h| h == board.hash)?;
+    // 循環区間の各手について、着手側と王手だったかを集計する。
+    // 区間開始局面の手番は現在局面と同じ（ハッシュに手番を含む）
+    // ため、着手側は現在手番から交互に決まる。王手だったかは
+    // 着手後の局面で手番側（相手）が王手されているかで分かる。
+    let mut all_check = [true, true];
+    let mut moved = [false, false];
+    for i in prev..history.len() - 1 {
+        let mover_is_turn_side = (i - prev) % 2 == 0;
+        let idx = if mover_is_turn_side == (board.turn == SENTE) {
+            0
+        } else {
+            1
+        };
+        moved[idx] = true;
+        if !board.check_history.get(i + 1).copied().unwrap_or(false) {
+            all_check[idx] = false;
+        }
+    }
+    let sente_perpetual = moved[0] && all_check[0];
+    let gote_perpetual = moved[1] && all_check[1];
+    match (sente_perpetual, gote_perpetual) {
+        (true, false) => Some(if board.turn == SENTE {
+            -MATE_SCORE + ply
+        } else {
+            MATE_SCORE - ply
+        }),
+        (false, true) => Some(if board.turn == SENTE {
+            MATE_SCORE - ply
+        } else {
+            -MATE_SCORE + ply
+        }),
+        _ => Some(0),
     }
 }
 
@@ -3011,5 +3064,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// SFEN局面からUSI手順を再生した局面を返す（ルール判定テスト用）。
+    fn board_after_usi(sfen: &str, moves: &[&str]) -> Board {
+        let mut board = Board::from_sfen(sfen);
+        for usi in moves {
+            let m = board.parse_usi_move(usi);
+            board.make_move(m);
+        }
+        board
+    }
+
+    // why: 連続王手の千日手は王手をかけ続けた側の反則負けであり、
+    // 引き分け0点として扱うと、負けている側が王手を繰り返して
+    // 引き分けに逃げる読みを正当化してしまうため。循環区間で
+    // 片方の手がすべて王手なら、その側の負け（詰み値）にする。
+    #[test]
+    fn repetition_perpetual_check_loses() {
+        // 後手玉2b・先手飛車2eで後手が王手されている局面。
+        // △1b玉 ▲1e飛（王手）△2b玉 ▲2e飛（王手）で元の局面に戻る。
+        // 先手の手はすべて王手なので先手の負け。手番は後手のため
+        // 手番視点では詰み値の勝ちになる。
+        let board = board_after_usi(
+            "9/7k1/9/9/7R1/9/9/9/4K4 w - 1",
+            &["2b1b", "2e1e", "1b2b", "1e2e"],
+        );
+        assert_eq!(repetition_score(&board, 4), Some(MATE_SCORE - 4));
+        // 同じ循環を先手番の局面（△1b玉の直後）から始めた場合も、
+        // 王手側は先手であり、手番視点では詰み値の負けになる。
+        // 連続王手の成立は千日手が成立した手番によらない。
+        let board = board_after_usi(
+            "9/8k/9/9/7R1/9/9/9/4K4 b - 1",
+            &["2e1e", "1b2b", "1e2e", "2b1b"],
+        );
+        assert_eq!(repetition_score(&board, 4), Some(-MATE_SCORE + 4));
+    }
+
+    // why: 王手を含む循環でも、王手側の手に王手でない手が混ざれば
+    // 連続王手には当たらず通常の千日手（引き分け）であるため、
+    // 「すべて王手」の条件を取り違えないことを固定する。
+    #[test]
+    fn repetition_with_non_check_move_is_draw() {
+        // ▲3e飛（王手でない）△1b玉 ▲2e飛（王手）△2b玉で戻る循環。
+        let board = board_after_usi(
+            "9/7k1/9/9/7R1/9/9/9/4K4 b - 1",
+            &["2e3e", "2b1b", "3e2e", "1b2b"],
+        );
+        assert_eq!(repetition_score(&board, 4), Some(0));
+        // 王手を全く含まない循環も引き分け。
+        let board = board_after_usi(
+            "4k4/9/9/9/9/9/9/9/R3K4 b - 1",
+            &["9i9h", "5a5b", "9h9i", "5b5a"],
+        );
+        assert_eq!(repetition_score(&board, 4), Some(0));
+    }
+
+    // why: 判定関数の正しさだけでなく、探索が連続王手の循環を
+    // 引き分けとして選ばないことを固定する。駒損で負けている
+    // 先手が飛車で王手を繰り返せる局面では、従来は循環が0点に
+    // なり引き分けと評価されていたが、反則負けである以上は
+    // 駒損の負け評価にならなければならない。
+    #[test]
+    fn search_does_not_escape_by_perpetual_check() {
+        // 先手飛車2e、後手玉1b・飛車9a・角8b。先手は角1枚損。
+        let mut board = Board::from_sfen("r8/1b6k/9/9/7R1/9/9/9/4K4 b - 1");
+        let mut searcher = Searcher::default();
+        let (_m, score) = searcher.search_bestmove(&mut board, 4, None, None);
+        assert!(
+            score < -300 && score > -MATE_SCORE + 1000,
+            "連続王手で引き分けに逃げる評価になっている: score={score}"
+        );
+    }
+
+    // why: 同一局面が履歴にない通常局面では千日手判定が発火しては
+    // ならず、探索結果が変わらないことの前提になるため。
+    #[test]
+    fn repetition_none_without_repeat() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        assert_eq!(repetition_score(&board, 0), None);
+        let board = board_after_usi(STARTPOS_SFEN, &["7g7f", "3c3d"]);
+        assert_eq!(repetition_score(&board, 2), None);
     }
 }
