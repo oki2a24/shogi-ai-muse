@@ -115,10 +115,6 @@ pub struct SearchConfig {
     /// 距離（チェビシェフ距離）の上限（V9では1、それ以前は2）。
     /// use_qsearch_mate1_board が真のときだけ意味を持つ。
     pub qsearch_mate1_board_radius: i32,
-    /// 逆向き枝刈り（RFP）を使うか。浅いゼロ窓・非王手ノードで
-    /// 静的評価がβを100×深さ以上上回れば即カットする
-    /// （ラウンド47候補5、EXP-0058）。
-    pub use_rfp: bool,
 }
 
 impl SearchConfig {
@@ -139,7 +135,6 @@ impl SearchConfig {
         qsearch_mate1_board_safe_limit: 1,
         qsearch_mate1_drop_any_hand: false,
         qsearch_mate1_board_radius: 2,
-        use_rfp: false,
     };
 }
 
@@ -428,30 +423,6 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv18.json"),
-    },
-    // Lv19候補（ラウンド47候補5 RFP、EXP-0058で判定中）:
-    // Lv18構成に逆向き枝刈りを追加。評価器はLv18と同じ重み
-    // （nnue_weights_lv19.json はLv18重みのコピー）。
-    // 棄却された場合はこの行ごと差し戻す。
-    DifficultyLevel {
-        search: SearchConfig {
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
-            use_root_prev_best: true,
-            use_drop_lmr: true,
-            use_see_promotion_gain: true,
-            use_qsearch_mate1_drop: true,
-            qsearch_mate1_safe_limit: 3,
-            use_qsearch_mate1_board: true,
-            qsearch_mate1_board_safe_limit: 2,
-            qsearch_mate1_drop_any_hand: true,
-            qsearch_mate1_board_radius: 1,
-            use_rfp: true,
-            ..SearchConfig::BASE
-        },
-        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json"),
     },
 ];
 
@@ -1172,25 +1143,6 @@ impl Searcher {
         if in_check_now {
             depth += 1;
         }
-        // 逆向き枝刈り（RFP、ラウンド47候補5）: 浅いゼロ窓・
-        // 非王手ノードで静的評価がβを100×深さ以上上回れば、
-        // 子を探索せずに切る。静的評価はヌルムーブ条件と共有する。
-        // 診断（EXP-0058）では深さ1〜3が主体で、深さ4以上は
-        // カット数がほぼ増えなかったため深さ3以下に限る。
-        let mut static_eval: Option<i32> = None;
-        if self.config.use_rfp
-            && depth <= 3
-            && ply > 0
-            && !in_check_now
-            && beta - alpha <= 1
-            && beta.abs() < MATE_SCORE - 1000
-        {
-            let ev = board.turn as i32 * self.eval(board);
-            static_eval = Some(ev);
-            if ev - 100 * depth >= beta {
-                return Ok(ev - 100 * depth);
-            }
-        }
         // ヌルムーブ剪定: 手番を渡してもβ以上なら、この局面は十分良い
         // とみなして枝を切る。王手回避が絡む局面と詰み間際は対象外。
         if allow_null
@@ -1199,7 +1151,7 @@ impl Searcher {
             && ply > 0
             && depth >= 3
             && beta.abs() < MATE_SCORE - 1000
-            && static_eval.unwrap_or_else(|| board.turn as i32 * self.eval(board)) >= beta
+            && board.turn as i32 * self.eval(board) >= beta
         {
             let reduction = 2 + depth / 4;
             self.do_null(board);
@@ -3038,7 +2990,7 @@ mod tests {
     // でなければならない。差分が増えると判定結果の帰属が曖昧になる。
     #[test]
     fn difficulty_lv18_candidate_differs_only_by_qsearch_mate1_v9() {
-        assert_eq!(difficulty_count(), 19);
+        assert_eq!(difficulty_count(), 18);
         let mut expected = difficulty_config(17);
         expected.qsearch_mate1_safe_limit = 3;
         expected.qsearch_mate1_drop_any_hand = true;
@@ -3445,40 +3397,6 @@ mod tests {
                 Ok(())
             });
         }
-    }
-
-    // why: RFP（逆向き枝刈り）はLv19候補でのみ有効で、既存段階の
-    // 構成を変えてはならない。浅いゼロ窓で静的評価がβをmargin
-    // （100×深さ）以上上回る局面では、子を探索せず即カットする
-    // ことをノード数で固定する。
-    #[test]
-    fn rfp_cuts_shallow_zero_window_only_at_lv19() {
-        assert!(!difficulty_config(18).use_rfp);
-        assert!(difficulty_config(19).use_rfp);
-        let mut expected = difficulty_config(18);
-        expected.use_rfp = true;
-        assert_eq!(difficulty_config(19), expected);
-        assert_eq!(
-            difficulty_level(19).evaluator,
-            LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json")
-        );
-        let mut board = Board::from_sfen("4k4/9/9/9/3R5/9/9/9/4K4 b - 1");
-        let mut s = Searcher::default();
-        s.apply_difficulty(19);
-        let score = s.negamax(&mut board, 2, -1, 0, 1, true).unwrap();
-        assert!(score >= 0);
-        assert_eq!(s.nodes, 1);
-        // 境界: 静的評価−100×深さ == β ちょうどで切り、戻り値は
-        // その値そのもの。1点でもβが高いと切らない。
-        let ev = s.eval(&board);
-        let beta = ev - 200;
-        s.nodes = 0;
-        let score = s.negamax(&mut board, 2, beta - 1, beta, 1, true).unwrap();
-        assert_eq!(score, beta);
-        assert_eq!(s.nodes, 1);
-        s.nodes = 0;
-        let _ = s.negamax(&mut board, 2, beta, beta + 1, 1, true).unwrap();
-        assert!(s.nodes > 1);
     }
 
     // why: 段階的順序付け（SEE遅延評価の最大値選択）は、従来の
