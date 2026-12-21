@@ -3009,6 +3009,25 @@ mod tests {
         }
     }
 
+    // why: 置換表のスロットが別局面の深いエントリで埋まっていても、
+    // 現在局面の結果で置き換えなければならない。置き換え条件の
+    // ハッシュ比較が反転すると、別局面のエントリが残り続ける。
+    #[test]
+    fn tt_store_replaces_different_hash_entry() {
+        let mut searcher = Searcher::default();
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let idx = (board.hash & TT_MASK) as usize;
+        searcher.tt[idx] = TTEntry {
+            hash: board.hash ^ 1,
+            depth: 10,
+            flag: 0,
+            best_move: 0,
+            value: 0,
+        };
+        searcher.negamax(&mut board, 2, -INF, INF, 1, true).unwrap();
+        assert_eq!(searcher.tt[idx].hash, board.hash);
+    }
+
     // why: V9の打ち手検出は持ち駒条件（金・銀・桂）を撤廃する。
     // 飛車だけの持ち駒で詰む局面を拾えなければ、診断で測った
     // 捕捉率87.5%の前提が崩れるため固定する。
