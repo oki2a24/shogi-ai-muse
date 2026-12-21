@@ -140,6 +140,10 @@ def play_game(engine_a, engine_b, a_is_sente, seed, movetime,
             })
             if usi == "resign":
                 return ("B" if sente_turn == a_is_sente else "A"), ply
+            if usi == "win":
+                # 入玉宣言勝ち。宣言条件はエンジン側で確認済みのため、
+                # 宣言した側の勝ちとして記録する。
+                return ("A" if sente_turn == a_is_sente else "B"), ply
             move = board.parse_usi_move(usi)
             assert move in legal, f"illegal move {usi} at ply {ply}"
         board.make_move(move)
