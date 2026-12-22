@@ -456,10 +456,9 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json"),
     },
-    // Lv20候補（ラウンド50分岐A、EXP-0061。判定前・未採用）:
+    // Lv20（ラウンド50分岐A、EXP-0061で採用。現在の最強）:
     // LMP（後期静かな手打ち切り、閾値8）を追加。評価器はLv19と
     // 同じ重み（nnue_weights_lv20.json はLv19重みのコピー）。
-    // 棄却された場合はこの行ごと差し戻す。
     DifficultyLevel {
         search: SearchConfig {
             use_nmp: true,
@@ -2318,11 +2317,11 @@ mod tests {
         }
     }
 
-    // why: Lv20候補（ラウンド50分岐A、EXP-0061）はLMPだけが
+    // why: Lv20（ラウンド50分岐A、EXP-0061）はLMPだけが
     // Lv19と違い、既存レベルでは無効でなければならない。段階表の
     // 差分が静かに広がると判定の帰属が壊れるため固定する。
     #[test]
-    fn difficulty_lv20_candidate_enables_lmp_only() {
+    fn difficulty_lv20_enables_lmp_only() {
         assert_eq!(difficulty_count(), 20);
         assert!(difficulty_config(20).use_lmp);
         for level in 1..=19 {
