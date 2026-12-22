@@ -427,7 +427,7 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv18.json"),
     },
-    // Lv19候補（ラウンド49、EXP-0060で判定）: 中断反復の完了手
+    // Lv19（ラウンド49、EXP-0060で採用）: 中断反復の完了手
     // 利用（候補B）とSEE持ち駒価値の束ね。評価器はLv18と同じ重み
     // （nnue_weights_lv19.json はLv18重みのコピー）。
     // 棄却された場合はこの行ごと差し戻す。
@@ -3370,11 +3370,11 @@ mod tests {
         assert_eq!(bound_of("5c5b"), 10_000_000 + 210 * 16);
     }
 
-    // why: Lv19候補はLv18との差分が候補Bの両フラグとSEE持ち駒
+    // why: Lv19はLv18との差分が候補Bの両フラグとSEE持ち駒
     // 価値だけなければならない。差分が増えると束ね判定の帰属が
     // さらに曖昧になり、既存段階の挙動も変わってしまう。
     #[test]
-    fn difficulty_lv19_candidate_differs_only_by_bundle() {
+    fn difficulty_lv19_differs_only_by_bundle() {
         let mut expected = difficulty_config(18);
         expected.use_partial_root = true;
         expected.use_partial_root_lower_bound = true;
