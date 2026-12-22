@@ -91,6 +91,8 @@ pub struct SearchConfig {
     pub use_drop_lmr: bool,
     /// SEEの利得側に成り増分（成る前→成った後の価値差）を入れるか。
     pub use_see_promotion_gain: bool,
+    /// SEEの駒価値に、降格後の持ち駒価値を加えるか（EXP-0060）。
+    pub use_see_hand_value: bool,
     /// 中断した反復深化で完了済みの手の改善を採用するか。
     pub use_partial_root: bool,
     /// 幅ゼロ探索でα超過が確定した手（再探索中断）も採用するか。
@@ -127,6 +129,7 @@ impl SearchConfig {
         use_root_prev_best: false,
         use_drop_lmr: false,
         use_see_promotion_gain: false,
+        use_see_hand_value: false,
         use_partial_root: false,
         use_partial_root_lower_bound: false,
         use_qsearch_mate1_drop: false,
@@ -424,6 +427,32 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv18.json"),
     },
+    // Lv19候補（ラウンド49、EXP-0060で判定）: 中断反復の完了手
+    // 利用（候補B）とSEE持ち駒価値の束ね。評価器はLv18と同じ重み
+    // （nnue_weights_lv19.json はLv18重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -615,7 +644,9 @@ impl MovePicker {
             // 上限最大の候補がSEE未計算なら、その場で計算して
             // 正確なスコアに置き換え、最大の取り直しを行う。
             let item = &mut self.items[best];
-            let s = if config.use_see_promotion_gain {
+            let s = if config.use_see_hand_value {
+                see_with_hand_value(board, item.m)
+            } else if config.use_see_promotion_gain {
                 see_with_promotion_gain(board, item.m)
             } else {
                 see(board, item.m)
@@ -1429,11 +1460,19 @@ impl Searcher {
                     // SEEの上限は「取る駒の価値＋成り増分」。交換の
                     // 畳み込み結果が初手の利得を超えることはない。
                     let victim = board.squares[move_to_sq(m)];
-                    let mut ub = see_value(victim.abs()) as i64;
-                    if config.use_see_promotion_gain && move_is_promotion(m) {
+                    let value = |piece_type: i8| {
+                        if config.use_see_hand_value {
+                            see_hand_value(piece_type)
+                        } else {
+                            see_value(piece_type)
+                        }
+                    };
+                    let mut ub = value(victim.abs()) as i64;
+                    if (config.use_see_promotion_gain || config.use_see_hand_value)
+                        && move_is_promotion(m)
+                    {
                         let attacker = board.squares[move_from_sq(m) as usize];
-                        ub += (see_value(promote_to(attacker.abs())) - see_value(attacker.abs()))
-                            as i64;
+                        ub += (value(promote_to(attacker.abs())) - value(attacker.abs())) as i64;
                     }
                     PickerItem {
                         bound: extra + 10_000_000 + ub * 16,
@@ -1948,7 +1987,7 @@ fn see_value(piece_type: i8) -> i32 {
 /// 成りは考慮しない近似とする。各側には交換を途中でやめる選択肢が
 /// あるため、得られた利得列を後方へ畳み込んで評価する。
 fn see(board: &Board, m: u16) -> i32 {
-    see_impl(board, m, false)
+    see_impl(board, m, false, false)
 }
 
 /// 成り増分を利得側に入れたSEE。
@@ -1960,10 +1999,47 @@ fn see(board: &Board, m: u16) -> i32 {
 /// 成り増分を加えてこの不整合を直す。取り返す側の成りは現行どおり
 /// 考慮しない。
 fn see_with_promotion_gain(board: &Board, m: u16) -> i32 {
-    see_impl(board, m, true)
+    see_impl(board, m, true, false)
 }
 
-fn see_impl(board: &Board, m: u16, promotion_gain: bool) -> i32 {
+/// SEE持ち駒価値（EXP-0059凍結定義）: 駒種の盤上基本価値へ、
+/// 降格後の持ち駒価値を加えたSEE専用価値を返す。玉は現行どおり
+/// 十分大きい値とし、新しい定数は導入しない。
+fn see_hand_value(piece_type: i8) -> i32 {
+    if piece_type == KING {
+        return 100_000;
+    }
+    let demoted = demote_to(piece_type);
+    let hand_type = if demoted != 0 { demoted } else { piece_type };
+    let hand_value = match hand_type {
+        PAWN => 110,
+        LANCE => 330,
+        KNIGHT => 350,
+        SILVER => 470,
+        GOLD => 520,
+        BISHOP => 880,
+        ROOK => 950,
+        _ => 0,
+    };
+    piece_value(piece_type) + hand_value
+}
+
+/// 成り増分に加え、交換の全ての駒をSEE専用価値（盤上基本価値＋
+/// 降格後の持ち駒価値）で数えるSEE。取る駒が持ち駒になる分まで
+/// 利得へ入れるため、盤上価値だけでは損に見える交換が得に
+/// 反転し得る。
+fn see_with_hand_value(board: &Board, m: u16) -> i32 {
+    see_impl(board, m, true, true)
+}
+
+fn see_impl(board: &Board, m: u16, promotion_gain: bool, hand_value: bool) -> i32 {
+    let value = |piece_type: i8| {
+        if hand_value {
+            see_hand_value(piece_type)
+        } else {
+            see_value(piece_type)
+        }
+    };
     if move_is_drop(m) {
         return 0;
     }
@@ -1983,21 +2059,21 @@ fn see_impl(board: &Board, m: u16, promotion_gain: bool) -> i32 {
     squares[from] = 0;
     squares[to] = attacker_after;
     let promotion_increment = if promotion_gain && move_is_promotion(m) {
-        see_value(attacker_after.abs()) - see_value(attacker.abs())
+        value(attacker_after.abs()) - value(attacker.abs())
     } else {
         0
     };
-    let mut gain: Vec<i32> = vec![see_value(victim.abs()) + promotion_increment];
-    let mut on_square = see_value(attacker_after.abs());
+    let mut gain: Vec<i32> = vec![value(victim.abs()) + promotion_increment];
+    let mut on_square = value(attacker_after.abs());
     let mut side = -board.turn;
     loop {
         let attackers = attackers_to(&squares, to, side);
         if attackers.is_empty() {
             break;
         }
-        let (sq_from, ty) = *attackers.iter().min_by_key(|(_, t)| see_value(*t)).unwrap();
+        let (sq_from, ty) = *attackers.iter().min_by_key(|(_, t)| value(*t)).unwrap();
         gain.push(on_square - *gain.last().unwrap());
-        on_square = see_value(ty);
+        on_square = value(ty);
         squares[sq_from] = 0;
         squares[to] = side * ty;
         side = -side;
@@ -2990,7 +3066,6 @@ mod tests {
     // でなければならない。差分が増えると判定結果の帰属が曖昧になる。
     #[test]
     fn difficulty_lv18_candidate_differs_only_by_qsearch_mate1_v9() {
-        assert_eq!(difficulty_count(), 18);
         let mut expected = difficulty_config(17);
         expected.qsearch_mate1_safe_limit = 3;
         expected.qsearch_mate1_drop_any_hand = true;
@@ -3227,6 +3302,64 @@ mod tests {
         assert_eq!(see_with_promotion_gain(&board, m), 520);
     }
 
+    // why: SEE持ち駒価値は、盤上基本価値へ降格後の持ち駒価値を
+    // 加える凍結定義である。成駒と大駒で降格先を取り違えると、
+    // 交換の符号と攻撃駒の選択が変わるため全駒種を固定する。
+    #[test]
+    fn see_hand_value_uses_demoted_hand_piece() {
+        assert_eq!(see_hand_value(PAWN), 210);
+        assert_eq!(see_hand_value(LANCE), 630);
+        assert_eq!(see_hand_value(KNIGHT), 670);
+        assert_eq!(see_hand_value(SILVER), 910);
+        assert_eq!(see_hand_value(GOLD), 1010);
+        assert_eq!(see_hand_value(BISHOP), 1700);
+        assert_eq!(see_hand_value(ROOK), 1830);
+        assert_eq!(see_hand_value(crate::board::PPAWN), 630);
+        assert_eq!(see_hand_value(crate::board::HORSE), 1930);
+        assert_eq!(see_hand_value(crate::board::DRAGON), 2100);
+        assert_eq!(see_hand_value(KING), 100_000);
+    }
+
+    // why: と金で金を取る交換は、盤上価値だけでは歩の取り返しで
+    // わずかに損に見えるが、取った金が持ち駒になる分まで数えると
+    // 得になる。符号反転が候補の狙いそのものであるため固定する。
+    #[test]
+    fn see_hand_value_flips_promoted_pawn_takes_gold() {
+        let board = Board::from_sfen("4k4/9/4p4/4g4/4+P4/9/9/9/4K4 b - 1");
+        let m = board.parse_usi_move("5e5d");
+        assert_eq!(see_with_promotion_gain(&board, m), -30);
+        assert_eq!(see_with_hand_value(&board, m), 380);
+    }
+
+    // why: 守られていない歩を歩で取り成る手では、取る歩の
+    // SEE専用価値210に成り増分420が加わり630になる。初手の
+    // 利得と成り増分を同じ尺度で数えることを固定する。
+    #[test]
+    fn see_hand_value_promotion_gain_uses_same_scale() {
+        let board = Board::from_sfen("k8/4p4/4P4/9/9/9/9/9/4K4 b - 1");
+        let m = board.parse_usi_move("5c5b+");
+        assert_eq!(see_with_hand_value(&board, m), 630);
+    }
+
+    // why: Lv19候補はLv18との差分が候補Bの両フラグとSEE持ち駒
+    // 価値だけなければならない。差分が増えると束ね判定の帰属が
+    // さらに曖昧になり、既存段階の挙動も変わってしまう。
+    #[test]
+    fn difficulty_lv19_candidate_differs_only_by_bundle() {
+        let mut expected = difficulty_config(18);
+        expected.use_partial_root = true;
+        expected.use_partial_root_lower_bound = true;
+        expected.use_see_hand_value = true;
+        assert_eq!(difficulty_config(19), expected);
+        assert_eq!(
+            difficulty_level(19).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json")
+        );
+        for lv in 1..=18 {
+            assert!(!difficulty_config(lv).use_see_hand_value, "Lv{lv}");
+        }
+    }
+
     // why: 背後の飛車が取り返しに参加するX線の交換では、損に
     // 見える取りが最終的に歩1枚の得になることを固定する。
     #[test]
@@ -3434,6 +3567,13 @@ mod tests {
             },
             SearchConfig {
                 use_see_ordering: true,
+                ..SearchConfig::BASE
+            },
+            SearchConfig {
+                use_see_ordering: true,
+                demote_losing_captures: true,
+                use_see_promotion_gain: true,
+                use_see_hand_value: true,
                 ..SearchConfig::BASE
             },
         ];
