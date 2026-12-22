@@ -971,6 +971,41 @@ impl Board {
         pinned
     }
 
+    /// 王手局面で、玉以外の駒の回避手が着地し得るマスの集合を返す
+    /// （ラウンド50段階0、EXP-0061）。単一王手では王手駒のマスと、
+    /// 滑り駒（香・角・飛・馬・龍）の王手では合駒マスが対象になる。
+    /// 両王手では空集合で、回避できるのは玉の移動だけである。
+    /// 対象マス以外への移動・駒打ちは王手を解消できないため、
+    /// 着手と自玉安全判定を省略できる（候補手は従来どおり全判定を
+    /// 通すので、合法手列は順序まで従来と一致する）。
+    fn evasion_target_squares(&self, color: i8, king_sq: usize) -> [bool; 81] {
+        let attackers = attackers_to(&self.squares, king_sq, -color);
+        let mut target = [false; 81];
+        if attackers.len() == 1 {
+            let (atk_sq, atk_type) = attackers[0];
+            target[atk_sq] = true;
+            if matches!(atk_type, LANCE | BISHOP | ROOK | HORSE | DRAGON) {
+                let kx = (king_sq % 9) as i32;
+                let ky = (king_sq / 9) as i32;
+                let ax = (atk_sq % 9) as i32;
+                let ay = (atk_sq / 9) as i32;
+                let dx = ax - kx;
+                let dy = ay - ky;
+                // 馬・龍の隣接王手のように滑り方向でない場合は合駒
+                // マスがない。王手駒のマスだけが対象になる。
+                if dx == 0 || dy == 0 || dx.abs() == dy.abs() {
+                    let sx = dx.signum();
+                    let sy = dy.signum();
+                    let dist = dx.abs().max(dy.abs());
+                    for i in 1..dist {
+                        target[((ky + sy * i) * 9 + (kx + sx * i)) as usize] = true;
+                    }
+                }
+            }
+        }
+        target
+    }
+
     /// 手番側の合法手の一覧を返す。打ち歩詰めもここで除外する。
     ///
     /// 非王手局面では、着手と自玉安全確認を省略できる手が多い
@@ -983,7 +1018,9 @@ impl Board {
     ///   敵の滑り駒の利きを新たに自玉へ通すことがないため自玉安全
     ///   である（pinned_squares 参照）。
     ///
-    /// 王手局面では全手に着手と自玉安全確認を行う。
+    /// 王手局面では、玉の移動と対象マス（evasion_target_squares）
+    /// への移動・駒打ちだけを候補として着手と自玉安全確認を行う。
+    /// 候補でない手は王手を解消できないため着手せず捨てる。
     pub fn legal_moves(&mut self) -> Vec<u16> {
         let color = self.turn;
         let mut pseudo = Vec::new();
@@ -1006,7 +1043,18 @@ impl Board {
                 None
             }
         };
+        let evasion_target = if in_check {
+            self.evasion_target_squares(color, king_sq)
+        } else {
+            [false; 81]
+        };
         for m in pseudo {
+            if in_check
+                && (move_is_drop(m) || move_from_sq(m) as usize != king_sq)
+                && !evasion_target[move_to_sq(m)]
+            {
+                continue;
+            }
             if !in_check {
                 if move_is_drop(m) {
                     if move_drop_type(m) != PAWN || Some(move_to_sq(m)) != pawn_check_sq {
@@ -1625,6 +1673,70 @@ mod tests {
                 Ok(())
             });
         }
+    }
+
+    // why: 王手局面では対象マス集合方式（ラウンド50段階0）で候補を
+    // 絞るため、両王手・遠距離滑り王手の合駒・馬龍の隣接王手など、
+    // 対象マスの定義を間違えると合法な回避手が落ちる形を明示ケースで
+    // 固定する。各局面で素朴な参照実装（全手に着手・安全判定）と
+    // 順序まで一致することも確認する。
+    #[test]
+    fn evasion_target_filter_matches_brute_force_on_crafted_checks() {
+        let sfens = [
+            // 両王手（飛＋角）: 玉の移動だけが候補。
+            "4r4/9/9/9/8b/9/9/9/4K4 b GS 1",
+            // 遠距離の飛王手: 合駒（5筋への金打ち）が候補に入る。
+            "4r4/9/9/9/9/9/9/9/4K4 b G 1",
+            // 香の王手、桂の王手、歩の王手。
+            "9/9/9/9/4l4/9/9/9/4K4 b G 1",
+            "9/9/9/9/9/9/3n5/9/4K4 b - 1",
+            "9/9/9/9/9/9/9/4p4/4K4 b - 1",
+            // 馬の遠距離王手と隣接王手、龍の隣接王手。
+            "9/9/9/9/8+b/9/9/9/4K4 b G 1",
+            "9/9/9/9/9/9/9/4+b4/4K4 b - 1",
+            "9/9/9/9/9/9/9/5+r3/4K4 b - 1",
+            // 龍の遠距離王手、守られた王手駒、詰み局面、後手番の王手。
+            "4+r4/9/9/9/9/9/9/9/4K4 b G 1",
+            "9/9/9/9/9/9/9/3gr4/4K4 b - 1",
+            "9/9/9/9/9/9/9/3gr4/r3K4 b - 1",
+            "4k4/9/9/9/9/9/9/9/4R4 w g 1",
+            // 角・銀・金の王手、盤端の玉への王手。
+            "9/9/9/9/9/9/9/5b3/4K4 b G 1",
+            "9/9/9/9/9/9/9/4s4/4K4 b - 1",
+            "9/9/9/9/9/9/9/4g4/4K4 b - 1",
+            "r8/9/9/9/9/9/9/9/K8 b G 1",
+            "8r/9/9/9/9/9/9/9/8K b - 1",
+        ];
+        for sfen in sfens {
+            let mut board = Board::from_sfen(sfen);
+            assert!(board.in_check(board.turn), "{sfen}");
+            let color = board.turn;
+            let mut pseudo = Vec::new();
+            board.pseudo_legal_moves(color, &mut pseudo);
+            let mut expected = Vec::new();
+            for m in pseudo {
+                board.make_move(m);
+                let illegal = board.is_attacked(board.king_square(color), -color)
+                    || (move_is_drop(m)
+                        && move_drop_type(m) == PAWN
+                        && board.in_check(-color)
+                        && !board.has_any_legal_move());
+                board.unmake_move();
+                if !illegal {
+                    expected.push(m);
+                }
+            }
+            assert_eq!(board.legal_moves(), expected, "{sfen}");
+            assert_eq!(board.to_sfen(), sfen, "{sfen}");
+        }
+        // 合駒が実際に合法手へ残ること（対象マスから落ちていない）。
+        let legal: Vec<String> = Board::from_sfen("4r4/9/9/9/9/9/9/9/4K4 b G 1")
+            .legal_moves()
+            .iter()
+            .map(|m| move_to_usi(*m))
+            .collect();
+        assert!(legal.contains(&"G*5h".to_string()), "{legal:?}");
+        assert!(!legal.contains(&"G*4h".to_string()), "{legal:?}");
     }
 
     // why: 打ち歩詰めの歩打ちは、手番側が王手されていなくても合法手に
