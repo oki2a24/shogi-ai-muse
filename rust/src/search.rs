@@ -117,6 +117,8 @@ pub struct SearchConfig {
     /// 距離（チェビシェフ距離）の上限（V9では1、それ以前は2）。
     /// use_qsearch_mate1_board が真のときだけ意味を持つ。
     pub qsearch_mate1_board_radius: i32,
+    /// LMP（後期静かな手打ち切り）を使うか（ラウンド50候補）。
+    pub use_lmp: bool,
 }
 
 impl SearchConfig {
@@ -138,6 +140,7 @@ impl SearchConfig {
         qsearch_mate1_board_safe_limit: 1,
         qsearch_mate1_drop_any_hand: false,
         qsearch_mate1_board_radius: 2,
+        use_lmp: false,
     };
 }
 
@@ -453,6 +456,33 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json"),
     },
+    // Lv20候補（ラウンド50分岐A、EXP-0061。判定前・未採用）:
+    // LMP（後期静かな手打ち切り、閾値8）を追加。評価器はLv19と
+    // 同じ重み（nnue_weights_lv20.json はLv19重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            use_lmp: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv20.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -559,6 +589,33 @@ impl Default for Searcher {
             partial_root_diag: None,
         }
     }
+}
+
+/// LMPで探索する静かな手の順位の上限（EXP-0061で固定した閾値8。
+/// 9番目以降の静かな手を剪定する）。
+const LMP_QUIET_THRESHOLD: i32 = 8;
+
+/// LMP（後期静かな手打ち切り）でこの手を剪定してよいかを判定する。
+///
+/// 適用条件はEXP-0061の主集合どおり: 名目深さ1-2、非王手、非PV
+/// （ノード入口の窓 beta - alpha_orig == 1）。quiet_rank はその
+/// ノードで探索した静かな手（取る手でなく、成りでなく、着手後に
+/// 王手にならない手。駒打ちを含む）の中での通し番号で、閾値を
+/// 超えたら剪定する。alpha更新後条件は入れない（ゼロ窓では
+/// alpha更新時点で探索が終わるため、入れると剪定がゼロになる）。
+fn lmp_should_prune(
+    config: &SearchConfig,
+    depth: i32,
+    in_check: bool,
+    beta: i32,
+    alpha_orig: i32,
+    quiet_rank: i32,
+) -> bool {
+    config.use_lmp
+        && (1..=2).contains(&depth)
+        && !in_check
+        && beta - alpha_orig == 1
+        && quiet_rank > LMP_QUIET_THRESHOLD
 }
 
 /// 中断反復の暫定最善手を採用してよいかを判定する。
@@ -1204,6 +1261,13 @@ impl Searcher {
         let mut best_move = None;
         let mut first = true;
         let mut move_count = 0;
+        let mut quiet_rank = 0;
+        // LMP対象ノードでだけ着手後の王手判定と順位付けを行う。
+        // 対象外ノード（既存レベル含む）に余分なコストを持ち込まない。
+        let lmp_node = self.config.use_lmp
+            && (1..=2).contains(&depth)
+            && !in_check_now
+            && beta - alpha_orig == 1;
         let mut picker = self.move_picker(board, moves, tt_move, ply);
         while let Some(m) = picker.next(board, self.config) {
             move_count += 1;
@@ -1220,7 +1284,25 @@ impl Searcher {
                 && !is_capture(board, m)
                 && !move_is_promotion(m)
                 && (!move_is_drop(m) || self.config.use_drop_lmr);
+            let capture = is_capture(board, m);
             self.do_move(board, m);
+            // LMP（ラウンド50候補、EXP-0061）: 王手判定は診断と
+            // 同じく着手後に行う。静かな手の順位が閾値を超えたら
+            // 着手を取り消して探索せず次の手へ進む。
+            if lmp_node && !capture && !move_is_promotion(m) && !board.in_check(board.turn) {
+                quiet_rank += 1;
+                if lmp_should_prune(
+                    &self.config,
+                    depth,
+                    in_check_now,
+                    beta,
+                    alpha_orig,
+                    quiet_rank,
+                ) {
+                    self.undo_move(board);
+                    continue;
+                }
+            }
             let reduce = reduce_candidate && !(move_is_drop(m) && board.in_check(board.turn));
             let result = if first {
                 first = false;
@@ -2237,6 +2319,67 @@ mod tests {
                 assert_eq!(name, format!("nnue_weights_lv{}.json", i + 1));
             }
         }
+    }
+
+    // why: Lv20候補（ラウンド50分岐A、EXP-0061）はLMPだけが
+    // Lv19と違い、既存レベルでは無効でなければならない。段階表の
+    // 差分が静かに広がると判定の帰属が壊れるため固定する。
+    #[test]
+    fn difficulty_lv20_candidate_enables_lmp_only() {
+        assert_eq!(difficulty_count(), 20);
+        assert!(difficulty_config(20).use_lmp);
+        for level in 1..=19 {
+            assert!(!difficulty_config(level).use_lmp, "Lv{level}");
+        }
+        let mut expected = difficulty_config(19);
+        expected.use_lmp = true;
+        assert_eq!(difficulty_config(20), expected);
+        assert_eq!(
+            difficulty_level(20).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv20.json")
+        );
+    }
+
+    // why: LMPの適用条件（EXP-0061で判定開始前に固定）は名目深さ
+    // 1-2・非王手・非PV（入口窓 beta-alpha_orig==1）・静かな手の
+    // 順位が閾値8超である。境界の取り違えは診断した候補と別物に
+    // なるため、各条件の境界を固定する。
+    #[test]
+    fn lmp_prune_conditions_match_declaration() {
+        let on = difficulty_config(20);
+        let off = difficulty_config(19);
+        // 順位8は探索し、9から剪定する。深さ1・2とも同じ閾値。
+        assert!(!lmp_should_prune(&on, 1, false, 100, 99, 8));
+        assert!(lmp_should_prune(&on, 1, false, 100, 99, 9));
+        assert!(lmp_should_prune(&on, 2, false, 100, 99, 9));
+        // 深さ0・3、王手局面、PVノード（窓幅2以上）は対象外。
+        assert!(!lmp_should_prune(&on, 0, false, 100, 99, 9));
+        assert!(!lmp_should_prune(&on, 3, false, 100, 99, 9));
+        assert!(!lmp_should_prune(&on, 1, true, 100, 99, 9));
+        assert!(!lmp_should_prune(&on, 1, false, 101, 99, 9));
+        // フラグ無効の構成では剪定しない。
+        assert!(!lmp_should_prune(&off, 1, false, 100, 99, 9));
+    }
+
+    // why: LMPは後期の静かな手を実際に探索から外す仕組みであり、
+    // 同じ深さ・同じ評価器ではノード数が大きく減らなければ
+    // 配線が壊れている。診断（固定深さ4で削減66.72%）と同じ
+    // 方向の効果を、初期局面の固定深さ探索で固定する（手作り評価・
+    // 深さ4では2707→1542ノード、約43%削減）。
+    #[test]
+    fn lmp_reduces_nodes_at_fixed_depth() {
+        let nodes = |level: i32| {
+            let mut board = Board::from_sfen(STARTPOS_SFEN);
+            let mut searcher = Searcher {
+                config: difficulty_config(level),
+                ..Searcher::default()
+            };
+            searcher.search_bestmove(&mut board, 4, None, None);
+            searcher.nodes
+        };
+        let without = nodes(19);
+        let with = nodes(20);
+        assert!(with * 3 < without * 2, "with={with} without={without}");
     }
 
     // why: apply_difficulty は USI の Difficulty 指定を探索器へ
