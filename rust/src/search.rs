@@ -1264,10 +1264,14 @@ impl Searcher {
         let mut quiet_rank = 0;
         // LMP対象ノードでだけ着手後の王手判定と順位付けを行う。
         // 対象外ノード（既存レベル含む）に余分なコストを持ち込まない。
-        let lmp_node = self.config.use_lmp
-            && (1..=2).contains(&depth)
-            && !in_check_now
-            && beta - alpha_orig == 1;
+        let lmp_node = lmp_should_prune(
+            &self.config,
+            depth,
+            in_check_now,
+            beta,
+            alpha_orig,
+            LMP_QUIET_THRESHOLD + 1,
+        );
         let mut picker = self.move_picker(board, moves, tt_move, ply);
         while let Some(m) = picker.next(board, self.config) {
             move_count += 1;
@@ -1291,14 +1295,7 @@ impl Searcher {
             // 着手を取り消して探索せず次の手へ進む。
             if lmp_node && !capture && !move_is_promotion(m) && !board.in_check(board.turn) {
                 quiet_rank += 1;
-                if lmp_should_prune(
-                    &self.config,
-                    depth,
-                    in_check_now,
-                    beta,
-                    alpha_orig,
-                    quiet_rank,
-                ) {
+                if quiet_rank > LMP_QUIET_THRESHOLD {
                     self.undo_move(board);
                     continue;
                 }
@@ -2380,6 +2377,10 @@ mod tests {
         let without = nodes(19);
         let with = nodes(20);
         assert!(with * 3 < without * 2, "with={with} without={without}");
+        // 静かな手の数え方（取る手・成り・王手になる手を順位に
+        // 数えない）がずれると削減量が変わるため、ノード数を
+        // 正確に固定する（ミューテーション検出漏れ対策）。
+        assert_eq!((without, with), (2707, 1542));
     }
 
     // why: apply_difficulty は USI の Difficulty 指定を探索器へ

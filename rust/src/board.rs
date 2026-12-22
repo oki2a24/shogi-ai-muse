@@ -1049,10 +1049,9 @@ impl Board {
             [false; 81]
         };
         for m in pseudo {
-            if in_check
-                && (move_is_drop(m) || move_from_sq(m) as usize != king_sq)
-                && !evasion_target[move_to_sq(m)]
-            {
+            // 駒打ちの移動元はDROP_BASE以上で玉のマスと一致しないため、
+            // 玉の移動かどうかは移動元だけで判定できる。
+            if in_check && move_from_sq(m) as usize != king_sq && !evasion_target[move_to_sq(m)] {
                 continue;
             }
             if !in_check {
