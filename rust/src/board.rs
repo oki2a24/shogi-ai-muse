@@ -1739,6 +1739,27 @@ mod tests {
         assert!(!legal.contains(&"G*4h".to_string()), "{legal:?}");
     }
 
+    // why: 対象マス集合が全マス真でも合法手列は正しいまま（従来動作）
+    // ため、合法手の一致テストだけでは高速化の消失を検出できない。
+    // 集合そのものを固定し、単一滑り王手・両王手・桂王手の形を見る。
+    #[test]
+    fn evasion_target_squares_shape() {
+        // 飛5aから玉5iへの王手: 王手駒5a(4)と合駒5b〜5h(13..67)。
+        let board = Board::from_sfen("4r4/9/9/9/9/9/9/9/4K4 b G 1");
+        let target = board.evasion_target_squares(SENTE, board.king_square(SENTE));
+        let squares: Vec<usize> = (0..81).filter(|&sq| target[sq]).collect();
+        assert_eq!(squares, vec![4, 13, 22, 31, 40, 49, 58, 67]);
+        // 両王手では空集合（玉の移動だけが候補）。
+        let board = Board::from_sfen("4r4/9/9/9/8b/9/9/9/4K4 b GS 1");
+        let target = board.evasion_target_squares(SENTE, board.king_square(SENTE));
+        assert!(target.iter().all(|&t| !t));
+        // 桂6g(57)からの王手では王手駒のマスだけ。
+        let board = Board::from_sfen("9/9/9/9/9/9/3n5/9/4K4 b - 1");
+        let target = board.evasion_target_squares(SENTE, board.king_square(SENTE));
+        let squares: Vec<usize> = (0..81).filter(|&sq| target[sq]).collect();
+        assert_eq!(squares, vec![57]);
+    }
+
     // why: 打ち歩詰めの歩打ちは、手番側が王手されていなくても合法手に
     // 入れてはいけない。非王手局面で歩以外の駒打ちの判定を省略する
     // 高速化（ラウンド41段階0）が歩打ちまで省略すると、この手が
