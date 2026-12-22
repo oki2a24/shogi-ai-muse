@@ -3341,6 +3341,35 @@ mod tests {
         assert_eq!(see_with_hand_value(&board, m), 630);
     }
 
+    // why: 段階的順序付けの上限は正確なSEE以上の値でなければ
+    // ならず、持ち駒価値だけ有効（成り増分フラグ無効）の構成でも
+    // 成り増分を同じ尺度で加える。上限が小さいと正確なスコアを
+    // 計算する前に候補を落とし、従来順序と食い違う。
+    #[test]
+    fn move_picker_bound_includes_hand_value_promotion_gain() {
+        let mut board = Board::from_sfen("k8/4p4/4P4/9/9/9/9/9/4K4 b - 1");
+        let config = SearchConfig {
+            use_see_ordering: true,
+            use_see_hand_value: true,
+            ..SearchConfig::BASE
+        };
+        let searcher = Searcher {
+            config,
+            ..Searcher::default()
+        };
+        let legal = board.legal_moves();
+        let picker = searcher.move_picker(&board, legal, None, 0);
+        let bound_of = |usi: &str| {
+            let m = board.parse_usi_move(usi);
+            let item = picker.items.iter().find(|item| item.m == m).unwrap();
+            item.bound - item.extra
+        };
+        // 成る捕獲: 歩210＋成り増分（と金630−歩210）= 630。
+        assert_eq!(bound_of("5c5b+"), 10_000_000 + 630 * 16);
+        // 成らない捕獲: 歩210のみ。成り増分を加えてはならない。
+        assert_eq!(bound_of("5c5b"), 10_000_000 + 210 * 16);
+    }
+
     // why: Lv19候補はLv18との差分が候補Bの両フラグとSEE持ち駒
     // 価値だけなければならない。差分が増えると束ね判定の帰属が
     // さらに曖昧になり、既存段階の挙動も変わってしまう。
