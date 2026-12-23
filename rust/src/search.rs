@@ -2574,6 +2574,24 @@ mod tests {
         // 詰み値は通常TTと同じply正規化で戻す（保存値MATE-2を
         // ply5で引くとMATE-7）。
         assert_eq!(probe(0, MATE_SCORE - 2, -INF, INF, 5), MATE_SCORE - 7);
+        // 空きスロット（hash=0）やハッシュ不一致のエントリは
+        // 保存値を返さず再計算する（2026-12-24ミューテーション
+        // 監査で hash 照合の &&→|| が検出漏れだったため固定）。
+        let mut board = Board::from_sfen(sfen);
+        for stored_hash in [0, board.hash ^ 1] {
+            let mut searcher = Searcher {
+                config: difficulty_config(21),
+                ..Searcher::default()
+            };
+            searcher.qtt[(board.hash & TT_MASK) as usize] = TTEntry {
+                hash: stored_hash,
+                depth: 0,
+                flag: 0,
+                best_move: 0,
+                value: 12345,
+            };
+            assert_eq!(searcher.quiescence(&mut board, -INF, INF, 0).unwrap(), 346);
+        }
     }
 
     // why: 静止探索TTは正常終了時にだけ入口の窓に対してflagを
