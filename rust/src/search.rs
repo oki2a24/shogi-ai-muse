@@ -119,6 +119,11 @@ pub struct SearchConfig {
     pub qsearch_mate1_board_radius: i32,
     /// LMP（後期静かな手打ち切り）を使うか（ラウンド50候補）。
     pub use_lmp: bool,
+    /// 静止探索専用の置換表を使うか（ラウンド51候補、EXP-0062）。
+    pub use_qsearch_tt: bool,
+    /// 静止探索でSEE≤-200かつ王手にならない取る手を省略するか
+    /// （ラウンド51候補S2、EXP-0062）。
+    pub use_qsearch_see_prune: bool,
 }
 
 impl SearchConfig {
@@ -141,6 +146,8 @@ impl SearchConfig {
         qsearch_mate1_drop_any_hand: false,
         qsearch_mate1_board_radius: 2,
         use_lmp: false,
+        use_qsearch_tt: false,
+        use_qsearch_see_prune: false,
     };
 }
 
@@ -482,6 +489,36 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv20.json"),
     },
+    // Lv21候補（ラウンド51分岐2、EXP-0062、判定中・未採用）:
+    // 静止探索TTとS2（静止探索でSEE≤-200かつ王手にならない
+    // 取る手の省略）の束ね。評価器はLv20と同じ重み
+    // （nnue_weights_lv21.json はLv20重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            use_lmp: true,
+            use_qsearch_tt: true,
+            use_qsearch_see_prune: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv21.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -536,6 +573,10 @@ fn pv_move_plausible(board: &Board, m: u16) -> bool {
 /// 探索器。局面を渡して最善手と評価値を得る。
 pub struct Searcher {
     tt: Vec<TTEntry>,
+    /// 静止探索専用の置換表（通常TTと分離、EXP-0062凍結定義）。
+    /// 深さ0・手なし固定で、寿命は通常TTと同じく探索間で消去
+    /// しない。フラグ無効の段階では読み書きしない。
+    qtt: Vec<TTEntry>,
     killers: Vec<[u16; 2]>,
     history: Vec<i32>,
     /// 探索したノード数（直近の search_bestmove の分）。
@@ -576,6 +617,7 @@ impl Default for Searcher {
     fn default() -> Self {
         Searcher {
             tt: vec![TTEntry::EMPTY; TT_SIZE],
+            qtt: vec![TTEntry::EMPTY; TT_SIZE],
             killers: Vec::new(),
             history: vec![0; 65536],
             nodes: 0,
@@ -615,6 +657,36 @@ fn lmp_should_prune(
         && !in_check
         && beta - alpha_orig == 1
         && quiet_rank > LMP_QUIET_THRESHOLD
+}
+
+/// S2（静止探索SEE負手省略）で省略するSEEの上限（EXP-0062で
+/// 固定した閾値-200。この値以下の取る手を省略する）。
+const QSEARCH_SEE_PRUNE_THRESHOLD: i32 = -200;
+
+/// S2でこの取る手を省略してよいかを判定する。
+///
+/// 適用条件はEXP-0062分岐2の凍結定義どおり: 静止探索の非王手枝
+/// で、取る手のSEE（現行構成のSEE。候補構成では成り増分と
+/// 持ち駒価値を含む）が閾値以下で、着手後に相手玉へ王手に
+/// ならない手だけを省略する。王手になる手はalpha更新の大半を
+/// 占めるため対象から外す（影診断で確認済み）。
+fn qsearch_see_prune_should_skip(config: &SearchConfig, see: i32, checking: bool) -> bool {
+    config.use_qsearch_see_prune && see <= QSEARCH_SEE_PRUNE_THRESHOLD && !checking
+}
+
+/// 構成に応じたSEE定義で取る手 m を評価する。
+///
+/// 並び替え（MovePicker）とS2の省略判定で同じ定義を使うための
+/// 共通入口。候補構成（Lv21）では成り増分と持ち駒価値を含む
+/// SEEになり、影診断の定義と一致する。
+fn config_see(board: &Board, m: u16, config: &SearchConfig) -> i32 {
+    if config.use_see_hand_value {
+        see_with_hand_value(board, m)
+    } else if config.use_see_promotion_gain {
+        see_with_promotion_gain(board, m)
+    } else {
+        see(board, m)
+    }
 }
 
 /// 中断反復の暫定最善手を採用してよいかを判定する。
@@ -700,13 +772,7 @@ impl MovePicker {
             // 上限最大の候補がSEE未計算なら、その場で計算して
             // 正確なスコアに置き換え、最大の取り直しを行う。
             let item = &mut self.items[best];
-            let s = if config.use_see_hand_value {
-                see_with_hand_value(board, item.m)
-            } else if config.use_see_promotion_gain {
-                see_with_promotion_gain(board, item.m)
-            } else {
-                see(board, item.m)
-            } as i64;
+            let s = config_see(board, item.m, &config) as i64;
             item.bound = if s >= 0 || !config.demote_losing_captures {
                 item.extra + 10_000_000 + s * 16
             } else {
@@ -1375,14 +1441,67 @@ impl Searcher {
     }
 
     /// 駒の取り合いに限定した静止探索。手番視点の評価値を返す。
+    ///
+    /// 静止探索TT（EXP-0062凍結定義）が有効な構成では、ノード
+    /// 計数の直後・入玉宣言・王手判定・stand_pat・詰み1手検出の
+    /// すべてより前で専用表をprobeし、ハッシュ全一致でflag条件
+    /// （exactは常時、lowerは値≥beta、upperは値≤alpha）を満たせば
+    /// 保存値をそのまま返す。保存は内部探索が正常終了したとき
+    /// だけ、入口の窓に対してflagを決めて常時置換で行い、制限
+    /// 到達（Timeout）では保存しない。フラグ無効の構成では
+    /// probeもstoreも行わず、従来とビット一致である。
     fn quiescence(
+        &mut self,
+        board: &mut Board,
+        alpha: i32,
+        beta: i32,
+        ply: i32,
+    ) -> Result<i32, Timeout> {
+        self.check_limit()?;
+        if self.config.use_qsearch_tt {
+            let entry = self.qtt[(board.hash & TT_MASK) as usize];
+            if entry.hash != 0 && entry.hash == board.hash {
+                let value = tt_probe_value(entry.value, ply);
+                if entry.flag == 0
+                    || (entry.flag == 1 && value >= beta)
+                    || (entry.flag == 2 && value <= alpha)
+                {
+                    return Ok(value);
+                }
+            }
+        }
+        let hash = board.hash;
+        let result = self.quiescence_inner(board, alpha, beta, ply);
+        if self.config.use_qsearch_tt {
+            if let Ok(value) = result {
+                let flag = if value <= alpha {
+                    2
+                } else if value >= beta {
+                    1
+                } else {
+                    0
+                };
+                self.qtt[(hash & TT_MASK) as usize] = TTEntry {
+                    hash,
+                    depth: 0,
+                    flag,
+                    best_move: 0,
+                    value: tt_store_value(value, ply),
+                };
+            }
+        }
+        result
+    }
+
+    /// 静止探索の本体。ノード計数と静止探索TTのprobe/storeは
+    /// 呼び出し側（quiescence）が行う。
+    fn quiescence_inner(
         &mut self,
         board: &mut Board,
         mut alpha: i32,
         beta: i32,
         ply: i32,
     ) -> Result<i32, Timeout> {
-        self.check_limit()?;
         // 静止探索の途中でも入玉宣言は成立する（宣言に王手回避は
         // 含まれないため、王手局面では can_declare が偽になる）。
         if board.can_declare_nyugyoku() {
@@ -1459,8 +1578,25 @@ impl Searcher {
                     continue;
                 }
             }
+            // S2（EXP-0062分岐2）: SEEは着手前の局面で計算し、
+            // 合法性と王手判定は現行どおり着手後に行う。フラグ
+            // 無効の構成ではSEE計算自体を行わない。
+            let see = if self.config.use_qsearch_see_prune {
+                config_see(board, m, &self.config)
+            } else {
+                0
+            };
             self.do_move(board, m);
             if board.is_attacked(board.king_square(color), -color) {
+                self.undo_move(board);
+                continue;
+            }
+            // 王手判定は省略候補のときだけ行い、既存レベルと
+            // 対象外の手に追加コストを持ち込まない。
+            let checking = self.config.use_qsearch_see_prune
+                && see <= QSEARCH_SEE_PRUNE_THRESHOLD
+                && board.in_check(-color);
+            if qsearch_see_prune_should_skip(&self.config, see, checking) {
                 self.undo_move(board);
                 continue;
             }
@@ -2322,7 +2458,6 @@ mod tests {
     // 差分が静かに広がると判定の帰属が壊れるため固定する。
     #[test]
     fn difficulty_lv20_enables_lmp_only() {
-        assert_eq!(difficulty_count(), 20);
         assert!(difficulty_config(20).use_lmp);
         for level in 1..=19 {
             assert!(!difficulty_config(level).use_lmp, "Lv{level}");
@@ -2380,6 +2515,179 @@ mod tests {
         // 数えない）がずれると削減量が変わるため、ノード数を
         // 正確に固定する（ミューテーション検出漏れ対策）。
         assert_eq!((without, with), (2707, 1542));
+    }
+
+    // why: Lv21候補（ラウンド51分岐2、EXP-0062）は静止探索TTと
+    // S2（SEE≤-200の非王手取る手の省略）の2部品だけがLv20と
+    // 違い、既存レベルでは両方無効でなければならない。段階表の
+    // 差分が静かに広がると束ね判定の帰属が壊れるため固定する。
+    #[test]
+    fn difficulty_lv21_candidate_enables_qsearch_tt_and_see_prune_only() {
+        assert_eq!(difficulty_count(), 21);
+        assert!(difficulty_config(21).use_qsearch_tt);
+        assert!(difficulty_config(21).use_qsearch_see_prune);
+        for level in 1..=20 {
+            assert!(!difficulty_config(level).use_qsearch_tt, "Lv{level}");
+            assert!(!difficulty_config(level).use_qsearch_see_prune, "Lv{level}");
+        }
+        let mut expected = difficulty_config(20);
+        expected.use_qsearch_tt = true;
+        expected.use_qsearch_see_prune = true;
+        assert_eq!(difficulty_config(21), expected);
+        assert_eq!(
+            difficulty_level(21).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv21.json")
+        );
+    }
+
+    // why: 静止探索TTのprobeはEXP-0062の凍結定義どおり、入口で
+    // ハッシュ全一致しflag条件（exactは常時、lowerは値≥beta、
+    // upperは値≤alpha）を満たすとき保存値をそのまま返さなければ
+    // ならない。配線漏れ（probeが実経路で発火しない）や条件の
+    // 取り違えは、速度実測で通過した構成と別物になるため、
+    // quiescence実経路で保存値が返ることを固定する。
+    #[test]
+    fn qsearch_tt_probe_returns_stored_value_by_flag() {
+        let sfen = "k8/4g4/4p4/9/4R4/9/9/9/4K4 b - 1";
+        let probe = |flag: u8, value: i32, alpha: i32, beta: i32, ply: i32| {
+            let mut board = Board::from_sfen(sfen);
+            let mut searcher = Searcher {
+                config: difficulty_config(21),
+                ..Searcher::default()
+            };
+            searcher.qtt[(board.hash & TT_MASK) as usize] = TTEntry {
+                hash: board.hash,
+                depth: 0,
+                flag,
+                best_move: 0,
+                value,
+            };
+            searcher.quiescence(&mut board, alpha, beta, ply).unwrap()
+        };
+        // exactは窓によらず保存値を返す（再計算なら346になる局面）。
+        assert_eq!(probe(0, 12345, -INF, INF, 0), 12345);
+        // lowerは値≥betaのときだけ、upperは値≤alphaのときだけ返す。
+        assert_eq!(probe(1, 500, 0, 400, 0), 500);
+        assert_eq!(probe(1, 500, 0, 501, 0), 346);
+        assert_eq!(probe(2, -500, -400, INF, 0), -500);
+        assert_eq!(probe(2, -500, -501, INF, 0), 346);
+        // 詰み値は通常TTと同じply正規化で戻す（保存値MATE-2を
+        // ply5で引くとMATE-7）。
+        assert_eq!(probe(0, MATE_SCORE - 2, -INF, INF, 5), MATE_SCORE - 7);
+    }
+
+    // why: 静止探索TTは正常終了時にだけ入口の窓に対してflagを
+    // 決めて保存し、再訪では入口処理を省いて即returnするのが
+    // 速度利益の本体である。保存漏れ・Timeout時の部分結果保存は
+    // 凍結定義違反のため、保存と再訪ノード数、制限到達時に
+    // 保存しないことを固定する。
+    #[test]
+    fn qsearch_tt_stores_on_completion_and_revisit_is_one_node() {
+        let sfen = "k8/4g4/4p4/9/4R4/9/9/9/4K4 b - 1";
+        let mut board = Board::from_sfen(sfen);
+        let hash = board.hash;
+        let mut searcher = Searcher {
+            config: difficulty_config(21),
+            ..Searcher::default()
+        };
+        // S2も有効な候補構成では、損な取る手が省略され入口のみ。
+        let value = searcher.quiescence(&mut board, -INF, INF, 0).unwrap();
+        assert_eq!(value, 346);
+        let entry = searcher.qtt[(hash & TT_MASK) as usize];
+        assert_eq!(entry.hash, hash);
+        assert_eq!(entry.depth, 0);
+        assert_eq!(entry.best_move, 0);
+        assert_eq!(entry.flag, 0);
+        assert_eq!(entry.value, 346);
+        // 再訪はノード計数1回だけで保存値を返す。
+        let nodes_before = searcher.nodes;
+        let again = searcher.quiescence(&mut board, -INF, INF, 0).unwrap();
+        assert_eq!(again, 346);
+        assert_eq!(searcher.nodes - nodes_before, 1);
+        // 制限到達（Timeout）では保存しない。
+        let mut limited = Searcher {
+            config: difficulty_config(21),
+            ..Searcher::default()
+        };
+        limited.node_limit = Some(1);
+        assert!(limited.quiescence(&mut board, -INF, INF, 0).is_err());
+        assert_eq!(limited.qtt[(hash & TT_MASK) as usize].hash, 0);
+    }
+
+    // why: S2の省略条件はEXP-0062の凍結定義どおりSEE≤-200
+    // （境界を含む）かつ着手後に王手にならない取る手だけである。
+    // 境界や王手除外を取り違えると影診断でゲート通過した候補と
+    // 別物になるため、判定関数の境界を固定する。
+    #[test]
+    fn qsearch_see_prune_conditions_match_declaration() {
+        let on = difficulty_config(21);
+        let off = difficulty_config(20);
+        assert!(qsearch_see_prune_should_skip(&on, -200, false));
+        assert!(qsearch_see_prune_should_skip(&on, -201, false));
+        assert!(!qsearch_see_prune_should_skip(&on, -199, false));
+        assert!(!qsearch_see_prune_should_skip(&on, 0, false));
+        // 王手になる手はSEEが大きく負でも省略しない。
+        assert!(!qsearch_see_prune_should_skip(&on, -1000, true));
+        // フラグ無効の構成では省略しない。
+        assert!(!qsearch_see_prune_should_skip(&off, -1000, false));
+    }
+
+    // why: S2は静止探索の実経路で対象手を実際に探索から外さ
+    // なければならない（配線漏れの横展開防止）。金に守られた歩を
+    // 飛車で取る手（SEE≤-200・非王手）だけがある局面では、
+    // 有効時に子探索が消えて入口ノードのみになり、王手になる
+    // 同種の取る手は省略されず探索が残ることを固定する。
+    #[test]
+    fn qsearch_see_prune_skips_losing_non_checking_capture() {
+        let run = |sfen: &str, prune: bool| {
+            let mut board = Board::from_sfen(sfen);
+            let mut config = difficulty_config(20);
+            config.use_qsearch_see_prune = prune;
+            let mut searcher = Searcher {
+                config,
+                ..Searcher::default()
+            };
+            let value = searcher.quiescence(&mut board, -INF, INF, 0).unwrap();
+            (value, searcher.nodes)
+        };
+        // 非王手の損な取る手: 無効時は子探索込み5ノード、有効時は
+        // 省略されて入口のみ1ノード。値はどちらもstand_pat。
+        let quiet = "k8/4g4/4p4/9/4R4/9/9/9/4K4 b - 1";
+        assert_eq!(run(quiet, false), (346, 5));
+        assert_eq!(run(quiet, true), (346, 1));
+        // 王手になる損な取る手は省略対象外で、探索がそのまま残る。
+        let checking = "4k4/5g3/4p4/9/4R4/9/9/9/4K4 b - 1";
+        assert_eq!(run(checking, false), (327, 5));
+        assert_eq!(run(checking, true), (327, 5));
+    }
+
+    // why: 候補フラグ無効側（Lv20）は現行HEADとビット一致で
+    // なければならない（Lv1〜Lv20の凍結確認、EXP-0062）。変更前に
+    // 採取した固定深さの最善手・評価値・ノード数を固定し、
+    // 静止探索まわりの配線変更が既存レベルへ漏れていないことを
+    // 示す。
+    #[test]
+    fn lv20_fixed_depth_result_unchanged_by_candidate_wiring() {
+        let cases = [
+            (STARTPOS_SFEN, "7g7f", 14, 7507),
+            (
+                "lnsgkgsnl/1r5b1/ppppppppp/9/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL b - 1",
+                "7i6h",
+                32,
+                16918,
+            ),
+        ];
+        for (sfen, expected_move, expected_score, expected_nodes) in cases {
+            let mut board = Board::from_sfen(sfen);
+            let mut searcher = Searcher {
+                config: difficulty_config(20),
+                ..Searcher::default()
+            };
+            let (m, score) = searcher.search_bestmove(&mut board, 5, None, None);
+            assert_eq!(m.map(move_to_usi).as_deref(), Some(expected_move));
+            assert_eq!(score, expected_score);
+            assert_eq!(searcher.nodes, expected_nodes);
+        }
     }
 
     // why: apply_difficulty は USI の Difficulty 指定を探索器へ
