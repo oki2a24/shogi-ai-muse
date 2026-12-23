@@ -180,16 +180,17 @@ ShogiHome 自体が未インストールの場合は、公式 Releases
 ## 補足: Difficulty オプション
 
 このエンジンは USI オプション `Difficulty`（combo 型、既定は
-`Lv21`）を持ち、ShogiHome のエンジン設定で強さの段階を選べます。
+`Lv22`）を持ち、ShogiHome のエンジン設定で強さの段階を選べます。
 
-- 値: `Lv1`〜`Lv21`。数字が大きいほど強く、`Lv21` が現在の
-  最強構成（Round 51で採用、静止探索TT＋SEE≤-200の非王手取る手の
-  省略）、`Lv20` がLv21採用前の最強構成（Round 50で採用、LMP追加）、
+- 値: `Lv1`〜`Lv22`。数字が大きいほど強く、`Lv22` はRound 52
+  判定中の候補（D-near追加、未採用）、`Lv21` が現在の最強構成
+  （Round 51で採用、静止探索TT＋SEE≤-200の非王手取る手の省略）、`Lv20` がLv21採用前の最強構成（Round 50で採用、LMP追加）、
   `Lv19` がLv20採用前の
   最強構成、`Lv18` がLv19採用前の最強構成、`Lv1` が
   剪定のない初期構成です（段階は開発の強化履歴に対応します）。
-- `Lv21`・`Lv20`・`Lv19`・`Lv18`・`Lv17`・`Lv16`・`Lv15`・`Lv14`・`Lv13`・`Lv12`・`Lv11`・`Lv10`・`Lv9`・`Lv8`・`Lv7`・`Lv6` は量子化NNUE評価です。それぞれエンジン本体の
-  隣に専用の重みファイル（`nnue_weights_lv21.json` /
+- `Lv22`・`Lv21`・`Lv20`・`Lv19`・`Lv18`・`Lv17`・`Lv16`・`Lv15`・`Lv14`・`Lv13`・`Lv12`・`Lv11`・`Lv10`・`Lv9`・`Lv8`・`Lv7`・`Lv6` は量子化NNUE評価です。それぞれエンジン本体の
+  隣に専用の重みファイル（`nnue_weights_lv22.json` /
+  `nnue_weights_lv21.json` /
   `nnue_weights_lv20.json` /
   `nnue_weights_lv19.json` /
   `nnue_weights_lv18.json` /
@@ -210,7 +211,7 @@ ShogiHome 自体が未インストールの場合は、公式 Releases
 - 設定方法: `setoption name Difficulty value Lv3` のように送ります。
 - エンジンは `usinewgame` を受けても段階を保持します。再送は
   不要です。
-- 人間から段階の指定がない場合は、既定の `Lv21`（現在の最強）のままで構いません。
+- 人間から段階の指定がない場合は、既定の `Lv22`（判定中候補。現在の最強はLv21）のままで構いません。
 
 ## トラブルシューティング（AI 向け）
 

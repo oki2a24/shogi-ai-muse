@@ -124,6 +124,9 @@ pub struct SearchConfig {
     /// 静止探索でSEE≤-200かつ王手にならない取る手を省略するか
     /// （ラウンド51候補S2、EXP-0062）。
     pub use_qsearch_see_prune: bool,
+    /// 静止探索のデルタ剪定で落とす王手手のうち不足分300以下だけ
+    /// 除外するか（ラウンド52候補D-near、EXP-0063）。
+    pub use_qsearch_delta_near: bool,
 }
 
 impl SearchConfig {
@@ -148,6 +151,7 @@ impl SearchConfig {
         use_lmp: false,
         use_qsearch_tt: false,
         use_qsearch_see_prune: false,
+        use_qsearch_delta_near: false,
     };
 }
 
@@ -489,7 +493,7 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv20.json"),
     },
-    // Lv21候補（ラウンド51分岐2、EXP-0062、判定中・未採用）:
+    // Lv21（ラウンド51分岐2、EXP-0062で採用。現在の最強）:
     // 静止探索TTとS2（静止探索でSEE≤-200かつ王手にならない
     // 取る手の省略）の束ね。評価器はLv20と同じ重み
     // （nnue_weights_lv21.json はLv20重みのコピー）。
@@ -518,6 +522,37 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv21.json"),
+    },
+    // Lv22候補（ラウンド52、EXP-0063、判定中・未採用）:
+    // D-near（デルタ剪定で落とす王手手のうち不足分300以下だけ
+    // 除外）を追加。評価器はLv21と同じ重み
+    // （nnue_weights_lv22.json はLv21重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            use_lmp: true,
+            use_qsearch_tt: true,
+            use_qsearch_see_prune: true,
+            use_qsearch_delta_near: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json"),
     },
 ];
 
@@ -672,6 +707,20 @@ const QSEARCH_SEE_PRUNE_THRESHOLD: i32 = -200;
 /// 占めるため対象から外す（影診断で確認済み）。
 fn qsearch_see_prune_should_skip(config: &SearchConfig, see: i32, checking: bool) -> bool {
     config.use_qsearch_see_prune && see <= QSEARCH_SEE_PRUNE_THRESHOLD && !checking
+}
+
+/// D-near（デルタ剪定王手除外）で戻す不足分の上限（EXP-0063で
+/// 固定した300。この値以下なら王手判定へ進む）。
+const QSEARCH_DELTA_NEAR_MAX_SHORTFALL: i32 = 300;
+
+/// デルタ剪定条件を満たす取る手が、D-nearの除外候補か判定する。
+///
+/// shortfall は不足分 `alpha - (stand_pat + 取る駒の盤上価値 + 200)`
+/// で、デルタ剪定条件は shortfall >= 0 と等しい。適用条件は
+/// EXP-0063の凍結定義どおり不足分300以下であり、実際に除外するかは
+/// 着手後の合法性と王手判定で決める（合法で王手になる手だけ戻す）。
+fn qsearch_delta_near_candidate(config: &SearchConfig, shortfall: i32) -> bool {
+    config.use_qsearch_delta_near && (0..=QSEARCH_DELTA_NEAR_MAX_SHORTFALL).contains(&shortfall)
 }
 
 /// 構成に応じたSEE定義で取る手 m を評価する。
@@ -1572,10 +1621,21 @@ impl Searcher {
         board.pseudo_legal_captures(color, &mut captures);
         let mut picker = self.move_picker(board, captures, None, ply);
         while let Some(m) = picker.next(board, self.config) {
+            // デルタ剪定: 成らない取る手は、不足分が負でなければ
+            // 原則捨てる。D-near（EXP-0063）有効時は不足分300以下
+            // の手だけ着手後の王手判定まで進め、合法で王手になる
+            // 手だけを探索へ戻す。フラグ無効時は従来どおり即剪定し、
+            // 既存レベルとビット一致である。
+            let mut delta_near_candidate = false;
             if !move_is_promotion(m) {
                 let victim = board.squares[move_to_sq(m)];
-                if stand_pat + piece_value(victim.abs()) + 200 <= alpha {
-                    continue;
+                let shortfall = alpha - (stand_pat + piece_value(victim.abs()) + 200);
+                if shortfall >= 0 {
+                    if qsearch_delta_near_candidate(&self.config, shortfall) {
+                        delta_near_candidate = true;
+                    } else {
+                        continue;
+                    }
                 }
             }
             // S2（EXP-0062分岐2）: SEEは着手前の局面で計算し、
@@ -1591,11 +1651,16 @@ impl Searcher {
                 self.undo_move(board);
                 continue;
             }
-            // 王手判定は省略候補のときだけ行い、既存レベルと
+            // 王手判定は省略・除外候補のときだけ行い、既存レベルと
             // 対象外の手に追加コストを持ち込まない。
-            let checking = self.config.use_qsearch_see_prune
-                && see <= QSEARCH_SEE_PRUNE_THRESHOLD
+            let checking = (delta_near_candidate
+                || (self.config.use_qsearch_see_prune && see <= QSEARCH_SEE_PRUNE_THRESHOLD))
                 && board.in_check(-color);
+            // D-near候補でも王手にならない手はデルタ剪定どおり捨てる。
+            if delta_near_candidate && !checking {
+                self.undo_move(board);
+                continue;
+            }
             if qsearch_see_prune_should_skip(&self.config, see, checking) {
                 self.undo_move(board);
                 continue;
@@ -2523,7 +2588,6 @@ mod tests {
     // 差分が静かに広がると束ね判定の帰属が壊れるため固定する。
     #[test]
     fn difficulty_lv21_candidate_enables_qsearch_tt_and_see_prune_only() {
-        assert_eq!(difficulty_count(), 21);
         assert!(difficulty_config(21).use_qsearch_tt);
         assert!(difficulty_config(21).use_qsearch_see_prune);
         for level in 1..=20 {
@@ -2677,6 +2741,78 @@ mod tests {
         let checking = "4k4/5g3/4p4/9/4R4/9/9/9/4K4 b - 1";
         assert_eq!(run(checking, false), (327, 5));
         assert_eq!(run(checking, true), (327, 5));
+    }
+
+    // why: Lv22候補（ラウンド52、EXP-0063）はD-near（デルタ剪定で
+    // 落とす王手手のうち不足分300以下だけ除外）の1部品だけがLv21と
+    // 違い、既存レベルでは無効でなければならない。段階表の差分が
+    // 静かに広がると小さい段・部品数1の判定帰属が壊れるため固定する。
+    #[test]
+    fn difficulty_lv22_candidate_enables_delta_near_only() {
+        assert_eq!(difficulty_count(), 22);
+        assert!(difficulty_config(22).use_qsearch_delta_near);
+        for level in 1..=21 {
+            assert!(
+                !difficulty_config(level).use_qsearch_delta_near,
+                "Lv{level}"
+            );
+        }
+        let mut expected = difficulty_config(21);
+        expected.use_qsearch_delta_near = true;
+        assert_eq!(difficulty_config(22), expected);
+        assert_eq!(
+            difficulty_level(22).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json")
+        );
+    }
+
+    // why: D-nearの除外範囲はEXP-0063の凍結定義どおり、デルタ剪定
+    // 条件を満たし不足分が300以下（境界を含む）の手だけである。
+    // 境界を取り違えると影診断でゲート通過した候補と別物になるため、
+    // 判定関数の境界を固定する。
+    #[test]
+    fn qsearch_delta_near_conditions_match_declaration() {
+        let on = difficulty_config(22);
+        let off = difficulty_config(21);
+        assert!(qsearch_delta_near_candidate(&on, 0));
+        assert!(qsearch_delta_near_candidate(&on, 300));
+        assert!(!qsearch_delta_near_candidate(&on, 301));
+        // デルタ剪定条件を満たさない手（不足分が負）は対象外。
+        assert!(!qsearch_delta_near_candidate(&on, -1));
+        // フラグ無効の構成では除外しない。
+        assert!(!qsearch_delta_near_candidate(&off, 0));
+    }
+
+    // why: D-nearは静止探索の実経路で、デルタ剪定される王手手だけを
+    // 実際に探索へ戻さなければならない（配線漏れの横展開防止）。
+    // stand_pat327・歩取り（価値100）でalpha700なら不足分73の
+    // 王手手は戻されて子探索が増え、非王手手と不足分300超の王手手は
+    // 従来どおり剪定されることを固定する。
+    #[test]
+    fn qsearch_delta_near_rescues_checking_capture_only() {
+        let run = |sfen: &str, alpha: i32, near: bool| {
+            let mut board = Board::from_sfen(sfen);
+            let mut config = difficulty_config(21);
+            config.use_qsearch_delta_near = near;
+            let mut searcher = Searcher {
+                config,
+                ..Searcher::default()
+            };
+            let value = searcher.quiescence(&mut board, alpha, INF, 0).unwrap();
+            (value, searcher.nodes)
+        };
+        let checking = "4k4/5g3/4p4/9/4R4/9/9/9/4K4 b - 1";
+        // 成る取る手はデルタ剪定対象外で常に探索されるため、無効時も
+        // 子探索込み3ノード。有効時は成らない王手手も戻り、さらに増える。
+        assert_eq!(run(checking, 700, false), (327, 3));
+        let (value, nodes) = run(checking, 700, true);
+        assert_eq!(value, 327);
+        assert!(nodes > 3, "nodes={nodes}");
+        // 不足分373（300超）の王手手は有効時も剪定され、無効時と同数。
+        assert_eq!(run(checking, 1000, true), run(checking, 1000, false));
+        // 非王手の取る手は不足分54でも戻されず、無効時と同数。
+        let quiet = "k8/4g4/4p4/9/4R4/9/9/9/4K4 b - 1";
+        assert_eq!(run(quiet, 700, true), run(quiet, 700, false));
     }
 
     // why: 候補フラグ無効側（Lv20）は現行HEADとビット一致で
