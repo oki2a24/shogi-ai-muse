@@ -118,6 +118,7 @@
 | [EXP-0063](experiments/0063-round52-delta-near.md) | 2026-12-24 | rejected | search, quiescence, pruning, diagnosis, sprt | ラウンド52（D-near本命＋singular extension並行診断＋Lv21プロファイル、小さい改良段・部品数1）： Lv21影診断で有害見逃し35.52件/入口10万件・追加ノード2.56%とゲート通過し実装・判定。選別20局42.5%通過、一次固定60k上限6,000局で3028勝40分2932敗・50.80%・LLR-1.455のUNDECIDEDとなり事前宣言どおり棄却、二次へ進まず候補行を巻き戻した。最強はLv21のまま、小さい採用群はLv21起点0件。影診断ゲート通過は強さの証拠ではないことが教訓 |
 | [EXP-0064](experiments/0064-round53-lmr-variable.md) | 2026-12-24 | rejected | search, lmr, diagnosis, sprt | ラウンド53（LMR削減量可変化＋capture history束ね、小さい改良段・部品数2）： 影診断ゲート通過（cover23.57%、alpha超過0.788%、capture繰り返し率95.79%）で分岐1を確定し実装・判定。選別20局7勝13敗・35.0%で40%ゲート未達となり棄却、候補行を巻き戻した。最強はLv21のまま。Round 52に続く2回連続棄却のため、方針どおり次は大きな改善を本命にする |
 | [EXP-0065](experiments/0065-round54-singular-extension.md) | 2026-12-24 | discarded | search, extension, diagnosis, sprt | ラウンド54（singular extension本命、大きい試み段・部品数1）： 検証窓を絞る5設計案を影診断で比較したが、追加コスト5%以下・上限到達率10%以下・保持率80%以上・誤判定率10%以下をすべて満たす案はなかった（最接近V2はコスト2.77%も保持率79.22%・誤判定率32.58%）。事前宣言どおり実装せず材料として閉じ、次本命はNNUE分布更新を提示。最強はLv21のまま |
+| [EXP-0066](experiments/0066-round55-nnue-distribution.md) | 2026-12-24 | follow-up | nnue, training, data, sprt | ラウンド55（NNUE分布更新本命、大きい試み段・学習候補1件）： 案a（Lv21新規生成のみ、一体型30k、500万局面、WDL λ=1/3、Lv21重みからfine-tune、5エポック）を事前宣言し、パイロット5万局面の異常検知から始める。判定は選別50%以上→本判定300ms H1+35上限1,000局、対Lv21。本生成開始時期は本人判断待ち |
 
 ## 教訓（lessons）
 
