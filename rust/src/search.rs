@@ -124,6 +124,13 @@ pub struct SearchConfig {
     /// 静止探索でSEE≤-200かつ王手にならない取る手を省略するか
     /// （ラウンド51候補S2、EXP-0062）。
     pub use_qsearch_see_prune: bool,
+    /// LMR削減量を深さと手順位で分けるか（ラウンド53候補、
+    /// EXP-0064）。名目深さ4以上かつmove_count8以上で削減量2、
+    /// それ以外は削減量1。history値では変えない。
+    pub use_variable_lmr_reduction: bool,
+    /// 取る手の順序付けにcapture historyを加えるか
+    /// （ラウンド53候補、EXP-0064）。
+    pub use_capture_history: bool,
 }
 
 impl SearchConfig {
@@ -148,6 +155,8 @@ impl SearchConfig {
         use_lmp: false,
         use_qsearch_tt: false,
         use_qsearch_see_prune: false,
+        use_variable_lmr_reduction: false,
+        use_capture_history: false,
     };
 }
 
@@ -489,11 +498,10 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv20.json"),
     },
-    // Lv21候補（ラウンド51分岐2、EXP-0062、判定中・未採用）:
+    // Lv21（ラウンド51分岐2、EXP-0062で採用。現在の最強）:
     // 静止探索TTとS2（静止探索でSEE≤-200かつ王手にならない
     // 取る手の省略）の束ね。評価器はLv20と同じ重み
     // （nnue_weights_lv21.json はLv20重みのコピー）。
-    // 棄却された場合はこの行ごと差し戻す。
     DifficultyLevel {
         search: SearchConfig {
             use_nmp: true,
@@ -518,6 +526,38 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv21.json"),
+    },
+    // Lv22候補（ラウンド53分岐1、EXP-0064、判定中・未採用）:
+    // LMR削減量可変化（深さ4以上・move_count8以上で削減量2）と
+    // capture historyの束ね。評価器はLv21と同じ重み
+    // （nnue_weights_lv22.json はLv21重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            use_lmp: true,
+            use_qsearch_tt: true,
+            use_qsearch_see_prune: true,
+            use_variable_lmr_reduction: true,
+            use_capture_history: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json"),
     },
 ];
 
@@ -579,6 +619,10 @@ pub struct Searcher {
     qtt: Vec<TTEntry>,
     killers: Vec<[u16; 2]>,
     history: Vec<i32>,
+    /// capture history（EXP-0064）。索引は取られる駒の種類
+    /// （1〜14、成り駒は区別）×着手先マス（81）で全1,134通り。
+    /// フラグ無効の段階では読み書きしない。
+    capture_history: Vec<i32>,
     /// 探索したノード数（直近の search_bestmove の分）。
     pub nodes: u64,
     deadline: Option<Instant>,
@@ -620,6 +664,7 @@ impl Default for Searcher {
             qtt: vec![TTEntry::EMPTY; TT_SIZE],
             killers: Vec::new(),
             history: vec![0; 65536],
+            capture_history: vec![0; CAPTURE_HISTORY_SIZE],
             nodes: 0,
             deadline: None,
             node_limit: None,
@@ -672,6 +717,43 @@ const QSEARCH_SEE_PRUNE_THRESHOLD: i32 = -200;
 /// 占めるため対象から外す（影診断で確認済み）。
 fn qsearch_see_prune_should_skip(config: &SearchConfig, see: i32, checking: bool) -> bool {
     config.use_qsearch_see_prune && see <= QSEARCH_SEE_PRUNE_THRESHOLD && !checking
+}
+
+/// LMRの削減量を返す（EXP-0064凍結定義）。
+///
+/// 可変化が有効で名目深さ4以上かつmove_count8以上の対象手だけ
+/// 削減量2とし、それ以外は現行どおり削減量1とする。history値
+/// では変えない。削減探索の深さは名目深さから削減量と1を引いた
+/// 値（削減量1なら深さ-2、削減量2なら深さ-3）になる。
+fn lmr_reduction(config: &SearchConfig, depth: i32, move_count: i32) -> i32 {
+    if config.use_variable_lmr_reduction && depth >= 4 && move_count >= 8 {
+        2
+    } else {
+        1
+    }
+}
+
+/// capture historyの表の大きさ（駒種14×マス81）。
+const CAPTURE_HISTORY_SIZE: usize = 14 * 81;
+
+/// capture history値の上限（加算はここで飽和させる、EXP-0064）。
+/// 順序付けでは既存historyと同じくそのまま加点するため、
+/// SEE順序（SEE×16）を大きく崩さない範囲に抑える。
+const CAPTURE_HISTORY_MAX: i32 = 4096;
+
+/// 取る手 m のcapture history索引を返す（EXP-0064凍結定義）。
+///
+/// 索引は「取られる駒の種類（成り駒は成りとして区別）×着手先
+/// マス」。取る手でなければNoneを返す。
+fn capture_history_index(board: &Board, m: u16) -> Option<usize> {
+    if move_is_drop(m) {
+        return None;
+    }
+    let victim = board.squares[move_to_sq(m)];
+    if victim == 0 {
+        return None;
+    }
+    Some((victim.unsigned_abs() as usize - 1) * 81 + move_to_sq(m))
 }
 
 /// 構成に応じたSEE定義で取る手 m を評価する。
@@ -1366,12 +1448,22 @@ impl Searcher {
                 }
             }
             let reduce = reduce_candidate && !(move_is_drop(m) && board.in_check(board.turn));
+            // 削減量はEXP-0064の凍結定義（深さ4以上・move_count8
+            // 以上で2、それ以外1）。フラグ無効では常に1で現行一致。
+            let reduction = lmr_reduction(&self.config, depth, move_count);
             let result = if first {
                 first = false;
                 self.negamax(board, depth - 1, -beta, -alpha, ply + 1, true)
                     .map(|s| -s)
             } else if reduce {
-                match self.negamax(board, depth - 2, -alpha - 1, -alpha, ply + 1, true) {
+                match self.negamax(
+                    board,
+                    depth - 1 - reduction,
+                    -alpha - 1,
+                    -alpha,
+                    ply + 1,
+                    true,
+                ) {
                     Ok(s) if -s > alpha => {
                         match self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, true) {
                             Ok(s2) => {
@@ -1412,7 +1504,9 @@ impl Searcher {
                 alpha = score;
             }
             if alpha >= beta {
-                if !is_capture(board, m) {
+                if is_capture(board, m) {
+                    self.record_capture_history(board, m, depth);
+                } else {
                     self.record_killer(ply, m);
                     self.history[m as usize] += depth * depth;
                 }
@@ -1527,6 +1621,7 @@ impl Searcher {
                     alpha = score;
                 }
                 if alpha >= beta {
+                    self.record_capture_history(board, m, 1);
                     break;
                 }
             }
@@ -1610,10 +1705,24 @@ impl Searcher {
                 alpha = score;
             }
             if alpha >= beta {
+                self.record_capture_history(board, m, 1);
                 break;
             }
         }
         Ok(best)
+    }
+
+    /// βカットを起こした取る手をcapture historyへ記録する
+    /// （EXP-0064）。加算はdepth*depthで上限に飽和させる。
+    /// フラグ無効の構成では何もしない。malusは入れない。
+    fn record_capture_history(&mut self, board: &Board, m: u16, depth: i32) {
+        if !self.config.use_capture_history {
+            return;
+        }
+        if let Some(idx) = capture_history_index(board, m) {
+            let value = &mut self.capture_history[idx];
+            *value = (*value + depth * depth).min(CAPTURE_HISTORY_MAX);
+        }
     }
 
     /// βカットを起こした静かな手を、その深さのキラー手として記録する。
@@ -1649,6 +1758,7 @@ impl Searcher {
             [u16::MAX, u16::MAX]
         };
         let history = &self.history;
+        let capture_history = &self.capture_history;
         let config = self.config;
         let items: Vec<PickerItem> = moves
             .into_iter()
@@ -1670,6 +1780,14 @@ impl Searcher {
                 }
                 extra += history[m as usize] as i64;
                 let capture = !move_is_drop(m) && board.squares[move_to_sq(m)] != 0;
+                // capture history（EXP-0064）: 取る手だけに、既存
+                // historyと同じくそのまま加点する。フラグ無効では
+                // 加点せず現行とビット一致。
+                if capture && config.use_capture_history {
+                    if let Some(idx) = capture_history_index(board, m) {
+                        extra += capture_history[idx] as i64;
+                    }
+                }
                 if capture && config.use_see_ordering {
                     // SEEの上限は「取る駒の価値＋成り増分」。交換の
                     // 畳み込み結果が初手の利得を超えることはない。
@@ -2523,7 +2641,6 @@ mod tests {
     // 差分が静かに広がると束ね判定の帰属が壊れるため固定する。
     #[test]
     fn difficulty_lv21_candidate_enables_qsearch_tt_and_see_prune_only() {
-        assert_eq!(difficulty_count(), 21);
         assert!(difficulty_config(21).use_qsearch_tt);
         assert!(difficulty_config(21).use_qsearch_see_prune);
         for level in 1..=20 {
@@ -2538,6 +2655,141 @@ mod tests {
             difficulty_level(21).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv21.json")
         );
+    }
+
+    // why: Lv22候補（ラウンド53分岐1、EXP-0064）はLMR削減量
+    // 可変化とcapture historyの2部品だけがLv21と違い、既存
+    // レベルでは両方無効でなければならない。段階表の差分が
+    // 静かに広がると束ね判定の帰属が壊れるため固定する。
+    #[test]
+    fn difficulty_lv22_candidate_enables_variable_lmr_and_capture_history_only() {
+        assert_eq!(difficulty_count(), 22);
+        assert!(difficulty_config(22).use_variable_lmr_reduction);
+        assert!(difficulty_config(22).use_capture_history);
+        for level in 1..=21 {
+            assert!(
+                !difficulty_config(level).use_variable_lmr_reduction,
+                "Lv{level}"
+            );
+            assert!(!difficulty_config(level).use_capture_history, "Lv{level}");
+        }
+        let mut expected = difficulty_config(21);
+        expected.use_variable_lmr_reduction = true;
+        expected.use_capture_history = true;
+        assert_eq!(difficulty_config(22), expected);
+        assert_eq!(
+            difficulty_level(22).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json")
+        );
+    }
+
+    // why: LMR削減量2の対象はEXP-0064の凍結定義どおり名目深さ
+    // 4以上かつmove_count8以上だけであり、history値では変えない。
+    // 境界を取り違えると影診断でゲート通過した候補と別物になる
+    // ため、削減量判定の境界を固定する。
+    #[test]
+    fn variable_lmr_reduction_conditions_match_declaration() {
+        let on = difficulty_config(22);
+        let off = difficulty_config(21);
+        assert_eq!(lmr_reduction(&on, 4, 8), 2);
+        assert_eq!(lmr_reduction(&on, 8, 20), 2);
+        assert_eq!(lmr_reduction(&on, 3, 8), 1);
+        assert_eq!(lmr_reduction(&on, 4, 7), 1);
+        assert_eq!(lmr_reduction(&off, 8, 20), 1);
+    }
+
+    // why: LMR削減量可変化は実経路で後期手の探索深さを実際に
+    // 下げなければならない（配線漏れ防止）。同じ深さ・同じ評価器
+    // で削減量可変化だけを有効にすると、初期局面の固定深さ探索の
+    // ノード数が減ることを固定する。
+    #[test]
+    fn variable_lmr_reduction_reduces_nodes_at_fixed_depth() {
+        let nodes = |variable: bool| {
+            let mut board = Board::from_sfen(STARTPOS_SFEN);
+            let mut config = difficulty_config(21);
+            config.use_variable_lmr_reduction = variable;
+            let mut searcher = Searcher {
+                config,
+                ..Searcher::default()
+            };
+            searcher.search_bestmove(&mut board, 6, None, None);
+            searcher.nodes
+        };
+        let without = nodes(false);
+        let with = nodes(true);
+        assert!(with < without, "with={with} without={without}");
+    }
+
+    // why: capture historyの索引はEXP-0064の凍結定義どおり
+    // 「取られる駒の種類（成り駒は区別）×着手先マス」であり、
+    // betaカット時の加算はdepth*depthで上限飽和する。索引や
+    // 加算を取り違えると診断した束ね相手と別物になるため固定する。
+    #[test]
+    fn capture_history_index_and_update_match_declaration() {
+        let mut board = Board::from_sfen("k8/4g4/4p4/9/4R4/9/9/9/4K4 b - 1");
+        let capture = board
+            .legal_moves()
+            .into_iter()
+            .find(|m| move_to_usi(*m) == "5e5c")
+            .unwrap();
+        // 歩（種類1）を5c（マス番号22）で取る手。
+        assert_eq!(capture_history_index(&board, capture), Some(22));
+        let mut searcher = Searcher {
+            config: difficulty_config(22),
+            ..Searcher::default()
+        };
+        searcher.record_capture_history(&board, capture, 4);
+        assert_eq!(searcher.capture_history[22], 16);
+        searcher.capture_history[22] = CAPTURE_HISTORY_MAX - 1;
+        searcher.record_capture_history(&board, capture, 4);
+        assert_eq!(searcher.capture_history[22], CAPTURE_HISTORY_MAX);
+        // フラグ無効の構成では記録しない。
+        let mut off = Searcher {
+            config: difficulty_config(21),
+            ..Searcher::default()
+        };
+        off.record_capture_history(&board, capture, 4);
+        assert_eq!(off.capture_history[22], 0);
+    }
+
+    // why: capture historyは取る手の順序付けへ実際に反映され、
+    // 探索中のbetaカットで実際に更新されなければならない
+    // （配線漏れ防止）。履歴値を入れた取る手が前に出ることと、
+    // 固定深さ探索後に履歴が蓄積することを固定する。
+    #[test]
+    fn capture_history_orders_captures_and_accumulates_in_search() {
+        // SEE同等の歩を取る手同士では、履歴のある側が前に出る。
+        let mut board = Board::from_sfen("k8/9/2p3p2/9/2R3R2/9/9/9/4K4 b - 1");
+        let moves: Vec<u16> = board
+            .legal_moves()
+            .into_iter()
+            .filter(|m| {
+                let u = move_to_usi(*m);
+                u == "7e7c" || u == "3e3c"
+            })
+            .collect();
+        assert_eq!(moves.len(), 2);
+        let mut searcher = Searcher {
+            config: difficulty_config(22),
+            ..Searcher::default()
+        };
+        let target = moves
+            .iter()
+            .copied()
+            .find(|m| move_to_usi(*m) == "3e3c")
+            .unwrap();
+        let idx = capture_history_index(&board, target).unwrap();
+        searcher.capture_history[idx] = CAPTURE_HISTORY_MAX;
+        let ordered = searcher.ordered_moves(&board, moves, None, 0);
+        assert_eq!(move_to_usi(ordered[0]), "3e3c");
+
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let mut searcher = Searcher {
+            config: difficulty_config(22),
+            ..Searcher::default()
+        };
+        searcher.search_bestmove(&mut board, 5, None, None);
+        assert!(searcher.capture_history.iter().any(|v| *v > 0));
     }
 
     // why: 静止探索TTのprobeはEXP-0062の凍結定義どおり、入口で
