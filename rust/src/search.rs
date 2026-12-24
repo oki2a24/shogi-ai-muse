@@ -4049,12 +4049,77 @@ mod tests {
         }
     }
 
-    // why: 段階的順序付け（SEE遅延評価の最大値選択）は、従来の
-    // 全手スコア計算＋安定ソートと同点手の順序まで完全一致しな
-    // ければビット完全にならない。ランダム局面で、設定・TT手・
-    // キラー手・履歴を変えて列全体の一致を保証する。
+    /// MovePickerの独立参照実装（テスト専用）。
+    ///
+    /// 全手の正確なスコアを先に計算し、安定ソートで並べる素朴な
+    /// 実装。MovePicker（SEE上限による遅延評価＋最大値選択）とは
+    /// 経路を共有しないため、上限の過小評価や遅延評価の取り違えを
+    /// 検出できる。ordered_moves は MovePicker 経由のため参照に
+    /// 使えない（自己参照になる。構造相談2026-12-24で指摘）。
+    /// スコア定義そのもの（加点の値）は仕様としてここに書き写す。
+    fn reference_ordered_moves(
+        searcher: &Searcher,
+        board: &Board,
+        moves: &[u16],
+        tt_move: Option<u16>,
+        ply: i32,
+    ) -> Vec<u16> {
+        let config = searcher.config;
+        let killers: [u16; 2] = if ply >= 0 && (ply as usize) < searcher.killers.len() {
+            searcher.killers[ply as usize]
+        } else {
+            [u16::MAX, u16::MAX]
+        };
+        let mut scored: Vec<(i64, usize, u16)> = moves
+            .iter()
+            .enumerate()
+            .map(|(idx, &m)| {
+                let mut extra: i64 = 0;
+                if tt_move == Some(m) {
+                    extra += 100_000_000;
+                }
+                if m == killers[0] {
+                    extra += 1_000_000;
+                } else if m == killers[1] {
+                    extra += 1_000_000 - 1000;
+                }
+                if move_is_promotion(m) {
+                    extra += 100_000;
+                }
+                extra += searcher.history[m as usize] as i64;
+                let capture = !move_is_drop(m) && board.squares[move_to_sq(m)] != 0;
+                let score = if capture && config.use_see_ordering {
+                    let s = config_see(board, m, &config) as i64;
+                    if s >= 0 || !config.demote_losing_captures {
+                        extra + 10_000_000 + s * 16
+                    } else {
+                        extra + s * 16
+                    }
+                } else if capture {
+                    let victim = board.squares[move_to_sq(m)];
+                    let attacker = board.squares[move_from_sq(m) as usize];
+                    extra + 10_000_000 + piece_value(victim.abs()) as i64 * 16
+                        - piece_value(attacker.abs()) as i64
+                } else {
+                    extra
+                };
+                (score, idx, m)
+            })
+            .collect();
+        // スコア降順、同点は元の列で先のものを優先（安定ソートと
+        // 同じ同点順序を明示する）。
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, m)| m).collect()
+    }
+
+    // why: 段階的順序付け（SEE遅延評価の最大値選択）は、全手
+    // スコア計算＋安定ソートの独立参照と同点手の順序まで完全
+    // 一致しなければビット完全にならない。ordered_moves 自体が
+    // MovePicker 経由のため、参照はテスト専用の独立実装を使う。
+    // ランダム局面で、設定・TT手・キラー手・履歴を変えて列全体の
+    // 一致を保証する。
     #[test]
-    fn prop_move_picker_matches_ordered_moves() {
+    fn prop_move_picker_matches_independent_reference() {
         let configs = [
             SearchConfig::BASE,
             SearchConfig {
@@ -4093,7 +4158,7 @@ mod tests {
                     searcher.record_killer(0, legal[legal.len() / 2]);
                     searcher.history[legal[legal.len() / 3] as usize] = 12345;
                     let tt = Some(legal[legal.len() / 4]);
-                    let expected = searcher.ordered_moves(board, legal.clone(), tt, 0);
+                    let expected = reference_ordered_moves(searcher, board, &legal, tt, 0);
                     let mut picker = searcher.move_picker(board, legal.clone(), tt, 0);
                     let mut got = Vec::new();
                     while let Some(m) = picker.next(board, config) {
