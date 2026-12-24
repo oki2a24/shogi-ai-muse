@@ -1,7 +1,7 @@
 ---
 id: EXP-0064
 type: experiment
-status: follow-up
+status: rejected
 date: 2026-12-24
 tags: [search, lmr, diagnosis, sprt]
 keywords: [ラウンド53, LMR削減量可変化, capture history, TT保存深さ, singular extension]
@@ -335,3 +335,23 @@ gprofngで、evaluate 12.47%、MovePicker::next 12.21%
 二次300ms非劣性上限600、対Lv21）。Lv22確定・main統合・
 pushは本人の判断を待つ。束ねのため、採用されても部品
 ごとの帰属は主張しない。
+
+## 判定結果と棄却（2026-12-24）
+
+実装（cda606c、TDD・発火証拠テスト、make check通過）の後、
+ミューテーション1,210件（caught1,031/missed104/timeout69/
+unviable6）で候補差分内のmissed2件へテストを追加した
+（03a3248、製品コード不変。Mac転送確認は本人指示で不要）。
+重み読み込みeval-30と固定60k分岐で発火を確認し、判定を
+開始した。
+
+選別（固定60k・20局、対Lv21）は7勝0分13敗・得点率35.0%で
+40%ゲート未達（無効局0）。事前宣言どおり一次・二次へ進まず
+棄却し、候補行・重み・文書表記を巻き戻した（3bccda2）。
+最強はLv21のまま、小さい採用群はLv21起点0件。
+
+Round 52に続く2回連続の小さい改善棄却であり、ポートフォリオ
+方針どおり次ラウンドは大きな改善を本命にする。本人は
+2026-12-24にsingular extensionを本命候補として選択した。
+LMR削減量可変化とcapture historyの範囲・重みを結果を見て
+調整する再試行は、新しい診断根拠なしには行わない。
