@@ -2734,6 +2734,16 @@ mod tests {
             .unwrap();
         // 歩（種類1）を5c（マス番号22）で取る手。
         assert_eq!(capture_history_index(&board, capture), Some(22));
+        // 金（種類5）を同じマスで取る手は (5-1)*81+22=346。
+        // 歩だけでは種類側の乗算を取り違えても同じ索引になるため、
+        // ミューテーションで残った盲点を種類の違う駒で固定する。
+        let mut gold_board = Board::from_sfen("k8/9/4g4/9/4R4/9/9/9/4K4 b - 1");
+        let gold_capture = gold_board
+            .legal_moves()
+            .into_iter()
+            .find(|m| move_to_usi(*m) == "5e5c")
+            .unwrap();
+        assert_eq!(capture_history_index(&gold_board, gold_capture), Some(346));
         let mut searcher = Searcher {
             config: difficulty_config(22),
             ..Searcher::default()
@@ -2778,10 +2788,24 @@ mod tests {
             .copied()
             .find(|m| move_to_usi(*m) == "3e3c")
             .unwrap();
+        let other = moves
+            .iter()
+            .copied()
+            .find(|m| move_to_usi(*m) == "7e7c")
+            .unwrap();
         let idx = capture_history_index(&board, target).unwrap();
         searcher.capture_history[idx] = CAPTURE_HISTORY_MAX;
-        let ordered = searcher.ordered_moves(&board, moves, None, 0);
+        let ordered = searcher.ordered_moves(&board, vec![other, target], None, 0);
         assert_eq!(move_to_usi(ordered[0]), "3e3c");
+        // フラグ無効では履歴値が残っていても加点せず、同点の
+        // 元の順序を保つ（ミューテーションで残った条件の盲点）。
+        let mut off = Searcher {
+            config: difficulty_config(21),
+            ..Searcher::default()
+        };
+        off.capture_history[idx] = CAPTURE_HISTORY_MAX;
+        let ordered = off.ordered_moves(&board, vec![other, target], None, 0);
+        assert_eq!(move_to_usi(ordered[0]), "7e7c");
 
         let mut board = Board::from_sfen(STARTPOS_SFEN);
         let mut searcher = Searcher {
