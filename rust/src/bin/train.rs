@@ -169,18 +169,46 @@ struct Sample<T> {
     result: f64,
 }
 
+/// 教師レコード1行の適合検査（学習開始前の入口検査）。
+///
+/// result フィールドは生成経路で意味が違う: selfplay では実際の
+/// 勝敗（0/0.5/1）、relabel/augment では探索評価値の勝率換算値。
+/// 勝敗混合（WDL）学習は実際の勝敗を前提とするため、換算値が
+/// 混ざると目標が二重に換算される。由来フィールドが無い現形式
+/// では値の形で検出する（0.5 の由来は判別できない留保付き。
+/// 構造相談2026-12-24）。欠落・範囲外も、黙って飛ばさず
+/// 不適合として返す。
+fn validate_record(line: &str, params: &TargetParams) -> Result<(String, f64, f64), String> {
+    let sfen = extract_sfen(line).ok_or("sfen が読めない")?;
+    let score = extract_number(line, "score").ok_or("score が読めない")?;
+    let result = extract_number(line, "result").ok_or("result が読めない")?;
+    if !score.is_finite() {
+        return Err(format!("score が有限でない: {score}"));
+    }
+    if !result.is_finite() || !(0.0..=1.0).contains(&result) {
+        return Err(format!("result が 0..=1 の範囲外: {result}"));
+    }
+    if params.outcome_lambda > 0.0 && result != 0.0 && result != 0.5 && result != 1.0 {
+        return Err(format!(
+            "勝敗混合学習では result は実際の勝敗（0/0.5/1）でなければならない: {result}（勝率換算値の混入の疑い）"
+        ));
+    }
+    Ok((sfen, score, result))
+}
+
 /// JSONLファイルをサンプルの列に変換する。
+///
+/// 不適合レコードがあれば学習を始めずに止める（形式の取り違えを
+/// 件数減少として見逃さないため）。
 fn load_samples(path: &str, params: &TargetParams) -> Vec<Sample<Vec<u32>>> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut samples = Vec::new();
-    for line in text.lines() {
-        let (Some(sfen), Some(score), Some(result)) = (
-            extract_sfen(line),
-            extract_number(line, "score"),
-            extract_number(line, "result"),
-        ) else {
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
             continue;
-        };
+        }
+        let (sfen, score, result) = validate_record(line, params)
+            .unwrap_or_else(|e| panic!("教師データ不適合 {path}:{}: {e}", i + 1));
         let Some(target) = params.target(score, result) else {
             continue;
         };
@@ -202,14 +230,12 @@ fn load_samples(path: &str, params: &TargetParams) -> Vec<Sample<Vec<u32>>> {
 fn load_samples_with_boards(path: &str, params: &TargetParams) -> Vec<Sample<Board>> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut samples = Vec::new();
-    for line in text.lines() {
-        let (Some(sfen), Some(score), Some(result)) = (
-            extract_sfen(line),
-            extract_number(line, "score"),
-            extract_number(line, "result"),
-        ) else {
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
             continue;
-        };
+        }
+        let (sfen, score, result) = validate_record(line, params)
+            .unwrap_or_else(|e| panic!("教師データ不適合 {path}:{}: {e}", i + 1));
         let Some(target) = params.target(score, result) else {
             continue;
         };
@@ -637,6 +663,51 @@ mod tests {
         // 極端な予測では勾配が消える（sigmoid空間MSEの性質）
         let extreme = wdl_grad(20000.0, 0.0, 0.0, 1.0 / 3.0, 1400.0);
         assert!(extreme.abs() < 1e-6);
+    }
+
+    #[test]
+    fn 適合検査は正常な自己対局レコードを受理する() {
+        // why: Round 55本生成データ（resultは実際の勝敗）で学習が
+        // 止まらないことが、適合検査導入の前提。
+        let params = TargetParams {
+            raw_score: false,
+            outcome_lambda: 1.0 / 3.0,
+            outcome_scale: 1050.0,
+        };
+        for result in ["0", "0.5", "1"] {
+            let line = format!(
+                "{{\"sfen\": \"lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1\", \"score\": 120, \"result\": {result}}}"
+            );
+            assert!(validate_record(&line, &params).is_ok(), "result={result}");
+        }
+    }
+
+    #[test]
+    fn 適合検査は勝敗混合で換算値resultを拒否する() {
+        // why: relabel/augment経路のresultは探索評価値の勝率換算で、
+        // WDL学習に混ぜると目標が二重に換算される。由来フィールドが
+        // 無い現形式では、値の形（0/0.5/1以外）で検出する。
+        let params = TargetParams {
+            raw_score: false,
+            outcome_lambda: 1.0 / 3.0,
+            outcome_scale: 1050.0,
+        };
+        let line = "{\"sfen\": \"lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1\", \"score\": 120, \"result\": 0.731058}";
+        assert!(validate_record(line, &params).is_err());
+    }
+
+    #[test]
+    fn 適合検査は欠落と範囲外を拒否する() {
+        // why: 従来は読めない行を黙って飛ばしていたため、形式の
+        // 取り違えが件数減少としてしか現れなかった。
+        let params = TargetParams {
+            raw_score: false,
+            outcome_lambda: 0.0,
+            outcome_scale: 1400.0,
+        };
+        assert!(validate_record("{\"sfen\": \"x\"}", &params).is_err());
+        let out_of_range = "{\"sfen\": \"lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1\", \"score\": 0, \"result\": 1.5}";
+        assert!(validate_record(out_of_range, &params).is_err());
     }
 
     #[test]
