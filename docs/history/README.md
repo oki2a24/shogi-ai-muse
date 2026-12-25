@@ -119,6 +119,7 @@
 | [EXP-0064](experiments/0064-round53-lmr-variable.md) | 2026-12-24 | rejected | search, lmr, diagnosis, sprt | ラウンド53（LMR削減量可変化＋capture history束ね、小さい改良段・部品数2）： 影診断ゲート通過（cover23.57%、alpha超過0.788%、capture繰り返し率95.79%）で分岐1を確定し実装・判定。選別20局7勝13敗・35.0%で40%ゲート未達となり棄却、候補行を巻き戻した。最強はLv21のまま。Round 52に続く2回連続棄却のため、方針どおり次は大きな改善を本命にする |
 | [EXP-0065](experiments/0065-round54-singular-extension.md) | 2026-12-24 | discarded | search, extension, diagnosis, sprt | ラウンド54（singular extension本命、大きい試み段・部品数1）： 検証窓を絞る5設計案を影診断で比較したが、追加コスト5%以下・上限到達率10%以下・保持率80%以上・誤判定率10%以下をすべて満たす案はなかった（最接近V2はコスト2.77%も保持率79.22%・誤判定率32.58%）。事前宣言どおり実装せず材料として閉じ、次本命はNNUE分布更新を提示。最強はLv21のまま |
 | [EXP-0066](experiments/0066-round55-nnue-distribution.md) | 2026-12-24 | kept | nnue, training, data, sprt | ラウンド55（NNUE分布更新、大きい試み段・学習候補1件）： Lv21新規生成のみ（一体型30k、500万局面、WDL λ=1/3、scaleはパイロット較正で1050へ再較正、Lv21重みからfine-tune、5エポック）。本生成5,429,750局面→SFEN初出で500万局面選別、候補epoch5（holdout 0.0292）。選別20局15勝5敗・75.0%、本判定（300ms、H1+35）230局135勝1分94敗・得点率58.91%・LLR +2.978でH1、無効0。**Lv22として採用**（探索構成はLv21と同一、重みのみ新規）。小さい採用群はLv21起点0/3件のまま |
+| [EXP-0067](experiments/0067-round56-feature-v2-corpus.md) | 2026-12-25 | follow-up | nnue, training, features, sprt | ラウンド56（特徴量v2×Round 55コーパス再学習、大きい試み段・学習候補1件、事前宣言）： EXP-0044で推定-11 Elo棄却された特徴量v2を、分布更新後の同一500万局面・同一レシピ（scale 1050、WDL λ=1/3、Lv22重みの関数保存拡張から5エポック）で再学習し対Lv22で判定する。選別20局50%以上→本判定300ms H1+35上限1,000局。小さい採用群のベースラインはLv22へ前進（Lv22起点0/3件）。Lv23確定・main統合・pushは本人判断待ち |
 
 ## 教訓（lessons）
 
