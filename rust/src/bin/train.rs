@@ -16,6 +16,8 @@
 //! 評価値の尺度をそのまま学習したい場合に使う。詰みスコア級の
 //! サンプル（|score| >= 10000）は評価値ではなく詰み手数なので除く。
 //! --init 重みJSON を付けると、その重みから学習を始める（微調整）。
+//! 特徴抽出は初期重みの特徴量版（w1行数）に追随するため、v2初期値
+//! （8110行、expand_v2で生成）を与えれば特徴量v2で学習する。
 //! 生スコア目標は誤差が大きくランダム初期化では活性化が死にやすい
 //! ため、学習済みの重みから小さい学習率で尺度だけを伸ばす用途を想定。
 //!
@@ -37,7 +39,7 @@
 
 use shogi_ai_rs::board::Board;
 use shogi_ai_rs::evaluate::evaluate;
-use shogi_ai_rs::nnue::{extract_features, Network, Rng, SCORE_SCALE};
+use shogi_ai_rs::nnue::{extract_features_for, Network, Rng, SCORE_SCALE};
 
 /// 引数から --キー 値 の値を取り出す（複数指定は data 用に別途処理）。
 fn arg(args: &[String], key: &str, default: &str) -> String {
@@ -200,7 +202,7 @@ fn validate_record(line: &str, params: &TargetParams) -> Result<(String, f64, f6
 ///
 /// 不適合レコードがあれば学習を始めずに止める（形式の取り違えを
 /// 件数減少として見逃さないため）。
-fn load_samples(path: &str, params: &TargetParams) -> Vec<Sample<Vec<u32>>> {
+fn load_samples(path: &str, params: &TargetParams, input_dim: usize) -> Vec<Sample<Vec<u32>>> {
     let text = std::fs::read_to_string(path).unwrap();
     let mut samples = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -214,7 +216,7 @@ fn load_samples(path: &str, params: &TargetParams) -> Vec<Sample<Vec<u32>>> {
         };
         let board = Board::from_sfen(&sfen);
         samples.push(Sample {
-            input: extract_features(&board),
+            input: extract_features_for(&board, input_dim),
             target,
             score,
             result,
@@ -251,7 +253,7 @@ fn load_samples_with_boards(path: &str, params: &TargetParams) -> Vec<Sample<Boa
 
 /// 親局面からランダムな合法手を1つ指した子局面の特徴量と、
 /// 手作り評価の親子評価差（先手視点同士の差）を返す。
-fn random_child(board: &Board, rng: &mut Rng) -> Option<(Vec<u32>, f64)> {
+fn random_child(board: &Board, rng: &mut Rng, input_dim: usize) -> Option<(Vec<u32>, f64)> {
     let mut parent = board.clone();
     let legal = parent.legal_moves();
     if legal.is_empty() {
@@ -261,7 +263,7 @@ fn random_child(board: &Board, rng: &mut Rng) -> Option<(Vec<u32>, f64)> {
     let mut child = parent.clone();
     child.make_move(m);
     let d = (evaluate(&child) - evaluate(&parent)) as f64;
-    Some((extract_features(&child), d))
+    Some((extract_features_for(&child, input_dim), d))
 }
 
 /// 学習中の最良重みの追跡とチェックポイント保存。
@@ -401,16 +403,19 @@ fn run_delta_training(
         .map(|(_, s)| s.clone())
         .collect();
     println!("samples: train={} holdout={}", train.len(), holdout.len());
-    let metrics_of = |net: &Network, samples: &[Sample<Board>]| -> (f64, f64, f64) {
-        let preds: Vec<f64> = samples
-            .iter()
-            .map(|s| net.forward(&extract_features(&s.input)))
-            .collect();
-        aggregate_metrics(samples, &preds, params)
-    };
     let mut network = match init_path {
         "" => Network::new_with_l1(seed, l1),
         path => Network::load(path).expect("初期重みを読み込めません"),
+    };
+    // 特徴抽出は初期重みの特徴量版に合わせる（v2初期重みなら
+    // 持ち駒上限引き上げ＋手番特徴で学習する）。
+    let input_dim = network.input_dim();
+    let metrics_of = |net: &Network, samples: &[Sample<Board>]| -> (f64, f64, f64) {
+        let preds: Vec<f64> = samples
+            .iter()
+            .map(|s| net.forward(&extract_features_for(&s.input, input_dim)))
+            .collect();
+        aggregate_metrics(samples, &preds, params)
     };
     let (train_loss, _, _) = metrics_of(&network, &train);
     let (holdout_loss, hs, hb) = metrics_of(&network, &holdout);
@@ -423,7 +428,7 @@ fn run_delta_training(
         let lr = lr0 * 0.85f64.powi(epoch as i32);
         shuffle(&mut train, &mut rng);
         for (idx, sample) in train.iter().enumerate() {
-            let parent_features = extract_features(&sample.input);
+            let parent_features = extract_features_for(&sample.input, input_dim);
             if params.outcome_lambda > 0.0 {
                 let pred = network.forward(&parent_features);
                 let g = wdl_grad(
@@ -438,7 +443,8 @@ fn run_delta_training(
                 network.train_sample(&parent_features, sample.target, lr);
             }
             let mut crng = Rng::new(seed ^ ((epoch as u64) << 32) ^ (idx as u64));
-            if let Some((child_features, d_pst)) = random_child(&sample.input, &mut crng) {
+            if let Some((child_features, d_pst)) = random_child(&sample.input, &mut crng, input_dim)
+            {
                 network.train_delta_pair(
                     &parent_features,
                     &child_features,
@@ -513,9 +519,16 @@ fn main() {
     }
 
     let mut rng = Rng::new(seed);
+    // 特徴抽出は初期重みの特徴量版に合わせる。初期重みなしはv1。
+    let input_dim = match arg(&args, "--init", "").as_str() {
+        "" => shogi_ai_rs::nnue::INPUT_DIM,
+        init_path => Network::load(init_path)
+            .expect("初期重みを読み込めません")
+            .input_dim(),
+    };
     let mut samples = Vec::new();
     for path in &data_paths {
-        samples.extend(load_samples(path, &params));
+        samples.extend(load_samples(path, &params, input_dim));
     }
     shuffle(&mut samples, &mut rng);
     let holdout: Vec<Sample<Vec<u32>>> = samples.iter().step_by(10).cloned().collect();
@@ -708,6 +721,40 @@ mod tests {
         assert!(validate_record("{\"sfen\": \"x\"}", &params).is_err());
         let out_of_range = "{\"sfen\": \"lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1\", \"score\": 0, \"result\": 1.5}";
         assert!(validate_record(out_of_range, &params).is_err());
+    }
+
+    #[test]
+    fn v2初期値では特徴抽出がv2に追随する() {
+        // why: ラウンド56はv2初期値（8110行）で学習するため、
+        // 教師データの特徴抽出が初期重みの版に追随しなければ
+        // 手番特徴と上限超持ち駒バケットが学習に入らない。
+        // 適合検査（validate_record）は版によらず通ることも
+        // あわせて固定する。
+        use shogi_ai_rs::nnue::{
+            hand_feature_v2, hand_order, stm_feature, INPUT_DIM, INPUT_DIM_V2,
+        };
+        let path = temp_path("v2samples");
+        std::fs::write(
+            &path,
+            "{\"sfen\": \"8k/9/9/3K5/9/9/9/9/9 b 6P4G 1\", \"score\": 120, \"result\": 1}\n",
+        )
+        .unwrap();
+        let params = TargetParams {
+            raw_score: false,
+            outcome_lambda: 1.0 / 3.0,
+            outcome_scale: 1050.0,
+        };
+        let samples = load_samples(&path, &params, INPUT_DIM_V2);
+        assert_eq!(samples.len(), 1);
+        let feats = &samples[0].input;
+        assert!(feats.contains(&(stm_feature(1) as u32)));
+        let pawn = hand_order(1).unwrap();
+        assert!(feats.contains(&(hand_feature_v2(1, false, pawn, 6) as u32)));
+        assert!(feats.iter().all(|&f| (f as usize) < INPUT_DIM_V2));
+        // v1では手番特徴は現れず、特徴はv1次元に収まる。
+        let samples = load_samples(&path, &params, INPUT_DIM);
+        assert!(samples[0].input.iter().all(|&f| (f as usize) < INPUT_DIM));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
