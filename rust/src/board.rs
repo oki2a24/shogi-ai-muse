@@ -659,13 +659,49 @@ impl Board {
 /// 判定し、対象マス自体は（取る駒が乗っていても）利きが届く扱いに
 /// する。
 pub fn attackers_to(squares: &[i8; 81], sq: usize, color: i8) -> Vec<(usize, i8)> {
-    // 対象マスから逆探索し、利き得る位置だけを調べる（旧81マス
-    // 走査と列挙順まで一致させるため、最後にマス番号昇順へ整列
-    // する。同価値攻撃駒の選択が最小マス番号になる現行規則を
-    // 保つためであり、順序を変えるとSEE値が変わり得る）。
+    // 旧81マス走査と列挙順まで一致させるため、最後にマス番号
+    // 昇順へ整列する。同価値攻撃駒の選択が最小マス番号になる
+    // 現行規則を保つためであり、順序を変えるとSEE値が変わり得る。
+    let mut result: Vec<(usize, i8)> = Vec::new();
+    for_each_attacker(squares, sq, color, |from, piece_type| {
+        result.push((from, piece_type));
+    });
+    result.sort_unstable();
+    result.dedup();
+    result
+}
+
+/// マス sq に利いている color 側の駒のうち、value（駒種）が
+/// 最小のものを返す。同価値ではマス番号が最小のものを選ぶ
+/// （attackers_to を整列して先頭の最小値を取る現行規則と同一）。
+///
+/// SEEの交換計算は最安の攻撃駒だけを必要とするため、一覧の
+/// 割り当てと整列を省く専用入口にする（Round 56段階0）。
+pub fn cheapest_attacker_to(
+    squares: &[i8; 81],
+    sq: usize,
+    color: i8,
+    value: impl Fn(i8) -> i32,
+) -> Option<(usize, i8)> {
+    let mut best: Option<(i32, usize, i8)> = None;
+    for_each_attacker(squares, sq, color, |from, piece_type| {
+        let key = (value(piece_type), from);
+        if best.is_none_or(|(bv, bf, _)| key < (bv, bf)) {
+            best = Some((key.0, from, piece_type));
+        }
+    });
+    best.map(|(_, from, piece_type)| (from, piece_type))
+}
+
+/// マス sq に利いている color 側の駒を (マス, 駒種) で列挙する。
+///
+/// 対象マスから逆探索し、利き得る位置だけを調べる。列挙順は
+/// 保証しない（順序が要る呼び出し側は attackers_to を使う）。
+/// 馬・龍の隣接利きは1マス駒と滑り駒の両経路で見つかり得る
+/// ため、同じ駒が2回列挙されることがある。
+fn for_each_attacker(squares: &[i8; 81], sq: usize, color: i8, mut f: impl FnMut(usize, i8)) {
     let tx = (sq % 9) as i32;
     let ty = (sq / 9) as i32;
-    let mut result: Vec<(usize, i8)> = Vec::new();
     // 1マス駒（桂の2マス先を含む）が居得る周囲を調べる。
     for dy in -2..=2i32 {
         for dx in -1..=1i32 {
@@ -685,7 +721,7 @@ pub fn attackers_to(squares: &[i8; 81], sq: usize, color: i8) -> Vec<(usize, i8)
             // 駒から対象マスへの移動量が移動表にあるか。
             let need = (-dx, -dy * color as i32);
             if step_moves(piece_type).contains(&need) {
-                result.push((from, piece_type));
+                f(from, piece_type);
             }
         }
     }
@@ -711,7 +747,7 @@ pub fn attackers_to(squares: &[i8; 81], sq: usize, color: i8) -> Vec<(usize, i8)
                     // 駒から対象マスへの方向が滑り移動表にあるか。
                     let need = (-dx, -dy * color as i32);
                     if slide_moves(piece_type).contains(&need) {
-                        result.push((from, piece_type));
+                        f(from, piece_type);
                     }
                 }
                 break;
@@ -720,9 +756,6 @@ pub fn attackers_to(squares: &[i8; 81], sq: usize, color: i8) -> Vec<(usize, i8)
             y += dy;
         }
     }
-    result.sort_unstable();
-    result.dedup();
-    result
 }
 
 impl Board {
@@ -1359,6 +1392,49 @@ mod tests {
                                     "attackers_to不一致 sq={sq} color={color} \
                                      got={got:?} want={want:?}"
                                 ));
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    // why: SEE専用の最安攻撃駒取得は割当と整列を省く代わりに
+    // 列挙結果から直接最小値を選ぶため、同価値では最小マス番号を
+    // 選ぶ現行規則（整列後の先頭最小）まで含めて、attackers_to
+    // からの選択と一致することをランダム局面で固定する。価値関数
+    // は同点が多発するものと駒種そのものの2通りで比べる。
+    #[test]
+    fn prop_cheapest_attacker_matches_attackers_to() {
+        for seed in 1..=4 {
+            check_playout(seed, 200, |board| {
+                let mut variants = vec![board.squares];
+                let mut removed = board.squares;
+                for sq in (0..81).step_by(7) {
+                    removed[sq] = EMPTY;
+                }
+                variants.push(removed);
+                for squares in &variants {
+                    for sq in 0..81usize {
+                        for color in [SENTE, GOTE] {
+                            let all = attackers_to(squares, sq, color);
+                            for value in [
+                                (|t: i8| t as i32) as fn(i8) -> i32,
+                                (|t: i8| (t as i32 * 7) % 5) as fn(i8) -> i32,
+                            ] {
+                                let want = all
+                                    .iter()
+                                    .min_by_key(|(from, t)| (value(*t), *from))
+                                    .copied();
+                                let got = cheapest_attacker_to(squares, sq, color, value);
+                                if got != want {
+                                    return Err(format!(
+                                        "cheapest_attacker_to不一致 sq={sq} \
+                                         color={color} got={got:?} want={want:?}"
+                                    ));
+                                }
                             }
                         }
                     }

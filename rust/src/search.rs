@@ -10,9 +10,9 @@
 use std::time::{Duration, Instant};
 
 use crate::board::{
-    attackers_to, demote_to, hand_index, move_drop_type, move_from_sq, move_is_drop,
-    move_is_promotion, move_to_sq, pack_move, promote_to, Board, BISHOP, DROP_BASE, GOLD,
-    HAND_TYPES, KING, KNIGHT, LANCE, PAWN, ROOK, SENTE, SILVER,
+    attackers_to, cheapest_attacker_to, demote_to, hand_index, move_drop_type, move_from_sq,
+    move_is_drop, move_is_promotion, move_to_sq, pack_move, promote_to, Board, BISHOP, DROP_BASE,
+    GOLD, HAND_TYPES, KING, KNIGHT, LANCE, PAWN, ROOK, SENTE, SILVER,
 };
 use crate::evaluate::{evaluate, piece_value};
 use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network};
@@ -2304,22 +2304,27 @@ fn see_impl(board: &Board, m: u16, promotion_gain: bool, hand_value: bool) -> i3
     } else {
         0
     };
-    let mut gain: Vec<i32> = vec![value(victim.abs()) + promotion_increment];
+    // 利得列は固定長配列で持つ（割り当て回避、Round 56段階0）。
+    // 交換の各段は攻撃駒の居たマスを1つ空にするため、段数は
+    // 対象マス以外の80マス以下、利得列は初手分を合わせて81件
+    // 以下に収まる。
+    let mut gain = [0i32; 81];
+    gain[0] = value(victim.abs()) + promotion_increment;
+    let mut gain_len = 1usize;
     let mut on_square = value(attacker_after.abs());
     let mut side = -board.turn;
-    loop {
-        let attackers = attackers_to(&squares, to, side);
-        if attackers.is_empty() {
-            break;
-        }
-        let (sq_from, ty) = *attackers.iter().min_by_key(|(_, t)| value(*t)).unwrap();
-        gain.push(on_square - *gain.last().unwrap());
+    // 最安の攻撃駒だけが要るため、一覧の割り当てと整列を省く
+    // 専用入口を使う。同価値では最小マス番号を選ぶ規則は
+    // attackers_to 経由の従来選択と同一。
+    while let Some((sq_from, ty)) = cheapest_attacker_to(&squares, to, side, value) {
+        gain[gain_len] = on_square - gain[gain_len - 1];
+        gain_len += 1;
         on_square = value(ty);
         squares[sq_from] = 0;
         squares[to] = side * ty;
         side = -side;
     }
-    let mut d = gain.len() - 1;
+    let mut d = gain_len - 1;
     while d > 0 {
         gain[d - 1] = -(-gain[d - 1]).max(gain[d]);
         d -= 1;
