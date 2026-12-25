@@ -7,7 +7,7 @@
 use std::io::{BufRead, Write};
 
 use shogi_ai_rs::board::Board;
-use shogi_ai_rs::nnue::{extract_features, Network};
+use shogi_ai_rs::nnue::{extract_features_for, Network};
 
 /// エントリポイント。引数の重みを読み、SFENごとの評価値を出す。
 fn main() {
@@ -22,7 +22,9 @@ fn main() {
             continue;
         }
         let board = Board::from_sfen(sfen);
-        let value = net.forward(&extract_features(&board)).round() as i64;
+        let value = net
+            .forward(&extract_features_for(&board, net.input_dim()))
+            .round() as i64;
         writeln!(out, "{value}").unwrap();
     }
 }
