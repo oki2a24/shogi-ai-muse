@@ -463,7 +463,7 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv19.json"),
     },
-    // Lv20（ラウンド50分岐A、EXP-0061で採用。現在の最強）:
+    // Lv20（ラウンド50分岐A、EXP-0061で採用）:
     // LMP（後期静かな手打ち切り、閾値8）を追加。評価器はLv19と
     // 同じ重み（nnue_weights_lv20.json はLv19重みのコピー）。
     DifficultyLevel {
@@ -489,11 +489,10 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv20.json"),
     },
-    // Lv21候補（ラウンド51分岐2、EXP-0062、判定中・未採用）:
+    // Lv21（ラウンド51分岐2、EXP-0062で採用）:
     // 静止探索TTとS2（静止探索でSEE≤-200かつ王手にならない
     // 取る手の省略）の束ね。評価器はLv20と同じ重み
     // （nnue_weights_lv21.json はLv20重みのコピー）。
-    // 棄却された場合はこの行ごと差し戻す。
     DifficultyLevel {
         search: SearchConfig {
             use_nmp: true,
@@ -518,6 +517,34 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv21.json"),
+    },
+    // Lv22（ラウンド55、EXP-0066で採用。現在の最強）:
+    // NNUE分布更新。探索構成はLv21と同一で、Lv21自己対局の
+    // 新規500万局面でWDL学習（scale 1050）した新しい重み。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            use_lmp: true,
+            use_qsearch_tt: true,
+            use_qsearch_see_prune: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json"),
     },
 ];
 
@@ -2523,7 +2550,7 @@ mod tests {
     // 差分が静かに広がると束ね判定の帰属が壊れるため固定する。
     #[test]
     fn difficulty_lv21_candidate_enables_qsearch_tt_and_see_prune_only() {
-        assert_eq!(difficulty_count(), 21);
+        assert_eq!(difficulty_count(), 22);
         assert!(difficulty_config(21).use_qsearch_tt);
         assert!(difficulty_config(21).use_qsearch_see_prune);
         for level in 1..=20 {
@@ -2537,6 +2564,19 @@ mod tests {
         assert_eq!(
             difficulty_level(21).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv21.json")
+        );
+    }
+
+    // why: Lv22（ラウンド55、EXP-0066）はNNUE分布更新で、
+    // 探索構成はLv21と同一で重みだけが新しい。段階表の差分が
+    // 静かに広がると判定の帰属（重みのみの差）が壊れるため固定する。
+    #[test]
+    fn difficulty_lv22_same_search_as_lv21_new_weights() {
+        assert_eq!(difficulty_count(), 22);
+        assert_eq!(difficulty_config(22), difficulty_config(21));
+        assert_eq!(
+            difficulty_level(22).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json")
         );
     }
 
