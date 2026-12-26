@@ -1,7 +1,7 @@
 ---
 id: EXP-0068
 type: experiment
-status: proposed
+status: kept
 date: 2026-12-26
 tags: [search, diagnosis, performance, history, tt, sprt]
 keywords: [ラウンド57, 測ってから分岐, NEON, 履歴キー分離, TT保存深さ, 影診断]
@@ -248,4 +248,4 @@ LLR +3.015でH1境界（+2.944）に到達した。無効局0、再開0。
 一次H1（308局62.2% LLR+2.980）と合わせ、宣言の採用条件
 （一次H1かつ二次でH0に落ちない）が成立した。小さい採用群は
 Lv22起点で部品数2件になる見込み。Lv23確定・main統合・pushは
-本人判断待ち。
+本人承認（2026-12-26）により実施。
