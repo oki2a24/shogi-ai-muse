@@ -1282,7 +1282,11 @@ unsafe fn acc_apply_rows_q_avx2(
 ///
 /// # Safety
 /// 呼び出し側は NEON が使えることを実行時検出で確認し、
-/// すべての符号が ±1 であること、dst の長さが l1 であること。
+/// すべての符号が ±1 であること、dst の長さが l1 であること、
+/// すべての更新行 f について f*l1 + l1 <= w1_q.len() である
+/// こと（範囲外は生ポインタ読みで未定義動作になる。本体は
+/// 符号が 1 以外をすべて減算として扱うため、符号前提の防壁は
+/// ディスパッチ側の ±1 ガードだけである）。
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn acc_apply_rows_q_neon(
