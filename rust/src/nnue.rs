@@ -1193,6 +1193,15 @@ fn acc_apply_rows_q(w1_q: &[i16], l1: usize, dst: &mut [i32], updates: &[(usize,
             return;
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("neon")
+            && updates.iter().all(|&(_, s)| s == 1 || s == -1)
+        {
+            unsafe { acc_apply_rows_q_neon(w1_q, l1, dst, updates) };
+            return;
+        }
+    }
     for (j, d) in dst.iter_mut().enumerate() {
         let mut delta = 0i32;
         for &(f, sign) in updates {
@@ -1252,6 +1261,55 @@ unsafe fn acc_apply_rows_q_avx2(
             };
         }
         _mm256_storeu_si256(dst.as_mut_ptr().add(k) as *mut __m256i, d);
+        k += 8;
+    }
+    while k < l1 {
+        let mut delta = 0i32;
+        for &(f, sign) in updates {
+            delta += sign * w1_q[f * l1 + k] as i32;
+        }
+        dst[k] += delta;
+        k += 1;
+    }
+}
+
+/// 複数の重み行の加減を1パスで適用する（NEON 経路）。
+///
+/// AVX2 版と同じ構造で、i16 行を8要素ずつ符号拡張し、
+/// アキュムレータをレジスタに保持したまま全更新行を加減して
+/// 書き戻す。余りはスカラで処理する。整数加減算のみのため、
+/// スカラ経路とビット単位で一致する。
+///
+/// # Safety
+/// 呼び出し側は NEON が使えることを実行時検出で確認し、
+/// すべての符号が ±1 であること、dst の長さが l1 であること。
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn acc_apply_rows_q_neon(
+    w1_q: &[i16],
+    l1: usize,
+    dst: &mut [i32],
+    updates: &[(usize, i32)],
+) {
+    use std::arch::aarch64::*;
+    let mut k = 0;
+    while k + 8 <= l1 {
+        let mut d0 = vld1q_s32(dst.as_ptr().add(k));
+        let mut d1 = vld1q_s32(dst.as_ptr().add(k + 4));
+        for &(f, sign) in updates {
+            let v = vld1q_s16(w1_q.as_ptr().add(f * l1 + k));
+            let lo = vmovl_s16(vget_low_s16(v));
+            let hi = vmovl_s16(vget_high_s16(v));
+            if sign == 1 {
+                d0 = vaddq_s32(d0, lo);
+                d1 = vaddq_s32(d1, hi);
+            } else {
+                d0 = vsubq_s32(d0, lo);
+                d1 = vsubq_s32(d1, hi);
+            }
+        }
+        vst1q_s32(dst.as_mut_ptr().add(k), d0);
+        vst1q_s32(dst.as_mut_ptr().add(k + 4), d1);
         k += 8;
     }
     while k < l1 {
@@ -1858,6 +1916,47 @@ mod tests {
                     net.acc_add_q(&mut seq, f, sign);
                 }
                 assert_eq!(fused, seq, "l1={l1} trial={trial}");
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn neon複数行融合更新はスカラ参照とビット単位で一致する() {
+        // why: NEON 経路は速度だけの置き換えであり、評価値が
+        // 1でも変われば対局結果が変わってしまう。符号拡張・
+        // レーン順序・余り処理の誤りは静かに評価をずらすため、
+        // i16 全範囲の重みと、8要素ブロックの端数を含む長さ、
+        // 重複行と符号の打ち消しを含む更新列で、スカラ参照と
+        // ビット単位で一致することを固定する。
+        if !std::arch::is_aarch64_feature_detected!("neon") {
+            return;
+        }
+        let mut rng = Rng::new(20261226);
+        for l1 in [1usize, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 255, 256, 257] {
+            let rows = 10usize;
+            let w1_q: Vec<i16> = (0..rows * l1)
+                .map(|_| ((rng.next_u64() % 65536) as i32 - 32768) as i16)
+                .collect();
+            for trial in 0..16 {
+                let n = rng.below(9);
+                let updates: Vec<(usize, i32)> = (0..n)
+                    .map(|_| (rng.below(rows), if rng.below(2) == 0 { 1 } else { -1 }))
+                    .collect();
+                let start: Vec<i32> = (0..l1)
+                    .map(|_| (rng.next_u64() % 200000) as i32 - 100000)
+                    .collect();
+                let mut want = start.clone();
+                for (j, d) in want.iter_mut().enumerate() {
+                    let mut delta = 0i32;
+                    for &(f, sign) in &updates {
+                        delta += sign * w1_q[f * l1 + j] as i32;
+                    }
+                    *d += delta;
+                }
+                let mut got = start;
+                unsafe { acc_apply_rows_q_neon(&w1_q, l1, &mut got, &updates) };
+                assert_eq!(got, want, "l1={l1} trial={trial}");
             }
         }
     }
