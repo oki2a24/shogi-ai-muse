@@ -666,6 +666,24 @@ fn history_piece_type(board: &Board, m: u16) -> i8 {
     }
 }
 
+/// 順序付けに使う履歴加点を表から直接返す。move_picker の
+/// クロージャから確保なしで呼ぶため、Searcher を借りず表と
+/// 構成だけを受ける。候補構成では分離表、既存段階では従来表。
+fn history_bonus_of(
+    config: &SearchConfig,
+    history: &[i32],
+    history_split: &[i32],
+    board: &Board,
+    m: u16,
+) -> i64 {
+    if config.use_history_key_split {
+        history_split[history_split_index(board.turn, history_piece_type(board, m), move_to_sq(m))]
+            as i64
+    } else {
+        history[m as usize] as i64
+    }
+}
+
 /// TTへ保存する深さを返す。use_tt_nominal_depth のときは王手
 /// 延長前の名目深さ、そうでなければ従来どおり延長後の深さ
 /// （EXP-0059凍結定義。探索深さ自体は変えない）。
@@ -1732,15 +1750,11 @@ impl Searcher {
     }
 
     /// 順序付けに使う履歴加点を返す。候補構成では分離表、
-    /// 既存段階では従来表をそのまま使う。
+    /// 既存段階では従来表をそのまま使う。本体は move_picker が
+    /// history_bonus_of を直接呼ぶため、これはテスト用。
+    #[cfg(test)]
     fn history_bonus(&self, board: &Board, m: u16) -> i64 {
-        if self.config.use_history_key_split {
-            self.history_split
-                [history_split_index(board.turn, history_piece_type(board, m), move_to_sq(m))]
-                as i64
-        } else {
-            self.history[m as usize] as i64
-        }
+        history_bonus_of(&self.config, &self.history, &self.history_split, board, m)
     }
 
     /// βカットした静かな手を履歴へ記録する。候補構成では分離表へ
@@ -1799,11 +1813,12 @@ impl Searcher {
         } else {
             [u16::MAX, u16::MAX]
         };
-        let bonuses: Vec<i64> = moves
-            .iter()
-            .map(|&m| self.history_bonus(board, m))
-            .collect();
+        // 履歴加点はクロージャ内で直接計算する。手数分の Vec を
+        // 確保すると全ノード・全レベルで速度が後退するため
+        // （Round 57レビュー指摘1）。
         let config = self.config;
+        let history = &self.history;
+        let history_split = &self.history_split;
         let items: Vec<PickerItem> = moves
             .into_iter()
             .enumerate()
@@ -1822,7 +1837,7 @@ impl Searcher {
                 if move_is_promotion(m) {
                     extra += 100_000;
                 }
-                extra += bonuses[idx];
+                extra += history_bonus_of(&config, history, history_split, board, m);
                 let capture = !move_is_drop(m) && board.squares[move_to_sq(m)] != 0;
                 if capture && config.use_see_ordering {
                     // SEEの上限は「取る駒の価値＋成り増分」。交換の
@@ -3025,6 +3040,35 @@ mod tests {
             difficulty_level(23).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv23.json")
         );
+    }
+
+    // why: move_picker は履歴加点を確保なしで直接計算する形に
+    // 変えた（Round 57レビュー指摘1）。分離表・従来表のどちらでも
+    // 加点の大きい手が先に取り出される順序が不変であることを、
+    // 確保削除の前後で同じ結果になる形で固定する。
+    #[test]
+    fn move_picker_orders_by_history_bonus_without_allocation() {
+        let mut board = Board::from_sfen(STARTPOS_SFEN);
+        let legal = board.legal_moves();
+        let first = board.parse_usi_move("7g7f");
+        let second = board.parse_usi_move("2g2f");
+        for split in [true, false] {
+            let mut s = Searcher::default();
+            s.config.use_history_key_split = split;
+            if split {
+                let idx = |m: u16| {
+                    history_split_index(board.turn, history_piece_type(&board, m), move_to_sq(m))
+                };
+                s.history_split[idx(first)] = 40_000;
+                s.history_split[idx(second)] = 30_000;
+            } else {
+                s.history[first as usize] = 40_000;
+                s.history[second as usize] = 30_000;
+            }
+            let mut picker = s.move_picker(&board, legal.clone(), None, 0);
+            assert_eq!(picker.next(&board, s.config), Some(first), "split={split}");
+            assert_eq!(picker.next(&board, s.config), Some(second), "split={split}");
+        }
     }
 
     // why: 並び替えは Difficulty の段階で意味が変わる。最強構成
