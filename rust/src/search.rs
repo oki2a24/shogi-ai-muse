@@ -650,7 +650,18 @@ const HISTORY_SPLIT_CAP: i32 = 50_000;
 const _: () = assert!(HISTORY_SPLIT_CAP < 100_000);
 
 /// 分離履歴表の添字を（手番, 駒種, 移動先）から返す。
+///
+/// 合法手経路が前提で、turn は SENTE/GOTE、piece_type は
+/// 1〜14（符号は手番側の駒ならどちらでもよい）、to は 0〜80。
+/// 範囲外は別キーへの静かな衝突になるため、debug ビルドでは
+/// assert で落とす。本番の clamp / min は速度のため残す。
 fn history_split_index(turn: i8, piece_type: i8, to: usize) -> usize {
+    debug_assert!(turn == SENTE || turn == crate::board::GOTE, "turn={turn}");
+    debug_assert!(
+        (1..=14).contains(&piece_type.abs()),
+        "piece_type={piece_type}"
+    );
+    debug_assert!(to < 81, "to={to}");
     let turn_idx = if turn == SENTE { 0 } else { 1 };
     let piece_idx = (piece_type.abs() - 1).clamp(0, 13) as usize;
     (turn_idx * 14 + piece_idx) * 81 + to.min(80)
@@ -3069,6 +3080,157 @@ mod tests {
             assert_eq!(picker.next(&board, s.config), Some(first), "split={split}");
             assert_eq!(picker.next(&board, s.config), Some(second), "split={split}");
         }
+    }
+
+    // why: 上限ちょうど・上限直下・奇数半減の境界は、飽和と
+    // 切り捨ての向きを決める。境界がずれると順序付けスケールへの
+    // 侵入や蓄積の寿命が静かに変わるため固定する。
+    #[test]
+    fn history_split_cap_and_decay_boundaries() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let m = board.parse_usi_move("7g7f");
+        let idx = history_split_index(board.turn, history_piece_type(&board, m), move_to_sq(m));
+        let mut s = Searcher::default();
+        s.config.use_history_key_split = true;
+        // 上限直下から小さく加算して上限ちょうどに届く
+        s.history_split[idx] = HISTORY_SPLIT_CAP - 1;
+        s.record_history(&board, m, 1);
+        assert_eq!(s.history_bonus(&board, m), HISTORY_SPLIT_CAP as i64);
+        // 上限到達後は加算しても増えない
+        s.record_history(&board, m, 1);
+        assert_eq!(s.history_bonus(&board, m), HISTORY_SPLIT_CAP as i64);
+        // 奇数値の半減は切り捨て（101 -> 50）
+        s.history_split[idx] = 101;
+        s.decay_history_split();
+        assert_eq!(s.history_bonus(&board, m), 50);
+    }
+
+    // why: 後手番・成駒でも記録と参照が同じキーに一致し、盤上手と
+    // 打ち手が同じ駒種・移動先で同一キーになることが宣言の定義
+    // である。手番や駒種の取り違えは衝突是正を静かに壊す。
+    #[test]
+    fn history_split_gote_promoted_and_drop_share_keys() {
+        // 後手番: 記録した手の加点が参照でき、先手キーとは分かれる
+        let board =
+            Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1");
+        let m = board.parse_usi_move("3c3d");
+        let mut s = Searcher::default();
+        s.config.use_history_key_split = true;
+        s.record_history(&board, m, 10);
+        assert_eq!(s.history_bonus(&board, m), 100);
+        assert_eq!(
+            s.history_split[history_split_index(SENTE, PAWN, move_to_sq(m))],
+            0
+        );
+        // 成駒（と金）は成駒種のキーで記録・参照される
+        let board = Board::from_sfen("4k4/9/9/9/4+P4/9/9/9/4K4 b - 1");
+        let m = board.parse_usi_move("5e5d");
+        assert_eq!(history_piece_type(&board, m), crate::board::PPAWN);
+        let mut s = Searcher::default();
+        s.config.use_history_key_split = true;
+        s.record_history(&board, m, 10);
+        assert_eq!(s.history_bonus(&board, m), 100);
+        assert_eq!(
+            s.history_split[history_split_index(SENTE, PAWN, move_to_sq(m))],
+            0
+        );
+        // 同じ駒種・移動先の盤上手と打ち手は同一キー
+        let board = Board::from_sfen("4k4/9/9/9/9/9/4P4/9/4K4 b P 1");
+        let board_move = board.parse_usi_move("5g5f");
+        let drop = board.parse_usi_move("P*5f");
+        let mut s = Searcher::default();
+        s.config.use_history_key_split = true;
+        s.record_history(&board, board_move, 10);
+        assert_eq!(s.history_bonus(&board, drop), 100);
+    }
+
+    // why: 半減は探索開始時に1回だけ効くことが、蓄積の寿命の
+    // 前提である。呼び出し削除や二重化（反復深化の深さごとの
+    // 半減）を拾うため、探索が即終了する宣言可能局面でも
+    // ちょうど1回分だけ薄まることを固定する。
+    #[test]
+    fn history_split_decays_once_per_search_call() {
+        let mut board = Board::from_sfen("1R2K2R1/1B5B1/GGGGGGGGG/9/9/9/9/9/4k4 b - 1");
+        let mut s = Searcher::default();
+        s.config.use_history_key_split = true;
+        s.history_split[0] = 101;
+        let (m, score) = s.search_bestmove(&mut board, 3, None, None);
+        assert_eq!(m, None);
+        assert_eq!(score, MATE_SCORE);
+        assert_eq!(s.history_split[0], 50);
+    }
+
+    // why: TT名目深さは保存・置換・probeの組み合わせで割引
+    // ヒットを消すことが目的であり、ヘルパー単体では実経路の
+    // 配線（nominal_depth捕捉・保存・置換比較）を保証できない。
+    // 王手局面で保存深さが名目深さになること、同深さの既存
+    // エントリは置換され深いエントリは置換されないこと、
+    // 名目深さ+1の要求で割引ヒットしないことを固定する。
+    #[test]
+    fn tt_nominal_depth_store_replace_and_probe() {
+        // 先手玉5iが後手飛車5aに王手されている局面
+        let sfen = "4r4/9/9/9/9/9/9/9/4K3k b - 1";
+        let make = |nominal: bool| {
+            let mut config = difficulty_config(22);
+            config.use_tt_nominal_depth = nominal;
+            Searcher {
+                config,
+                ..Searcher::default()
+            }
+        };
+        // 保存深さ: 名目深さ有効時は2（延長後の3ではない）、
+        // 無効時は従来どおり3
+        for (nominal, expected) in [(true, 2u8), (false, 3u8)] {
+            let mut board = Board::from_sfen(sfen);
+            let mut s = make(nominal);
+            s.negamax(&mut board, 2, -INF, INF, 1, true).unwrap();
+            let slot = s.tt[(board.hash & TT_MASK) as usize];
+            assert_eq!(slot.hash, board.hash, "nominal={nominal}");
+            assert_eq!(slot.depth, expected, "nominal={nominal}");
+        }
+        // 置換境界: 同じ深さ（名目2）の既存エントリは置換され、
+        // 深い（3）エントリは置換されない。flag=1・値がbeta未満
+        // なのでprobeでは即returnしない
+        for (slot_depth, replaced) in [(2u8, true), (3u8, false)] {
+            let mut board = Board::from_sfen(sfen);
+            let mut s = make(true);
+            s.tt[(board.hash & TT_MASK) as usize] = TTEntry {
+                hash: board.hash,
+                depth: slot_depth,
+                flag: 1,
+                best_move: 0,
+                value: -500_000,
+            };
+            s.negamax(&mut board, 2, -INF, INF, 1, true).unwrap();
+            let slot = s.tt[(board.hash & TT_MASK) as usize];
+            assert_eq!(slot.value != -500_000, replaced, "slot_depth={slot_depth}");
+        }
+        // probe: 名目深さ2で保存した結果は、名目深さ3の要求では
+        // 割引ヒットせず実際に探索する（ノードが1つで終わらない）
+        let mut board = Board::from_sfen(sfen);
+        let mut s = make(true);
+        s.negamax(&mut board, 2, -INF, INF, 1, true).unwrap();
+        s.nodes = 0;
+        s.negamax(&mut board, 3, -INF, INF, 1, true).unwrap();
+        assert!(s.nodes > 1, "nodes={}", s.nodes);
+    }
+
+    // why: 入玉宣言筋では割引ヒットが読みを打ち切っていたことが
+    // 実装時に確認できた（評価-8,036→-999,995、ノード205→583）。
+    // TT名目深さ有効時に宣言筋を詰み水準まで読むことを回帰として
+    // 固定し、配線が外れたら検出できるようにする。
+    #[test]
+    fn tt_nominal_depth_reads_nyugyoku_line() {
+        let mut board = Board::from_sfen("4K4/9/9/9/4R4/9/ggggggg2/1b5b1/1r2k2r1 b - 1");
+        let mut config = difficulty_config(22);
+        config.use_tt_nominal_depth = true;
+        let mut s = Searcher {
+            config,
+            ..Searcher::default()
+        };
+        let (m, score) = s.search_bestmove(&mut board, 3, None, None);
+        assert_eq!(m, Some(board.parse_usi_move("5e5g")));
+        assert_eq!(score, -999_995);
     }
 
     // why: 並び替えは Difficulty の段階で意味が変わる。最強構成
