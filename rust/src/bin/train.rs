@@ -683,6 +683,25 @@ mod tests {
     }
 
     #[test]
+    fn 適合検査は属性追加フィールド付きレコードを受理する() {
+        // why: EXP-0069で生成器が最善手属性を追加フィールドとして
+        // 記録する。学習器は追加フィールドを無視して sfen/score/result
+        // だけを読むこと、属性なしの旧コーパスも同じ検査を通ることを
+        // 固定する。
+        let params = TargetParams {
+            raw_score: false,
+            outcome_lambda: 1.0 / 3.0,
+            outcome_scale: 1050.0,
+        };
+        let with_attrs = "{\"sfen\": \"lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1\", \"score\": 13, \"result\": 1, \"best_capture\": true, \"best_promote\": false, \"best_drop\": false, \"best_check\": true, \"in_check\": false}";
+        let (sfen, score, result) = validate_record(with_attrs, &params).unwrap();
+        assert!(sfen.starts_with("lnsgkgsnl/"));
+        assert_eq!((score, result), (13.0, 1.0));
+        let legacy = "{\"sfen\": \"lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1\", \"score\": 13, \"result\": 1}";
+        assert!(validate_record(legacy, &params).is_ok());
+    }
+
+    #[test]
     fn 適合検査は勝敗混合で換算値resultを拒否する() {
         // why: relabel/augment経路のresultは探索評価値の勝率換算で、
         // WDL学習に混ぜると目標が二重に換算される。由来フィールドが
