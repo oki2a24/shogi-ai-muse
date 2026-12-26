@@ -132,7 +132,7 @@
   <div class="hero">
     <div class="hero-main">
       <h1>現在の最強は <span class="lv">Lv22</span> —<br>幅256の量子化NNUE</h1>
-      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。ラウンド56では特徴量v2をラウンド55のコーパスで再学習しましたが、選別20局・得点率40.0%で棄却され、最強は<b>Lv22</b>のままです。並行した段階0速度（SEE経路の割当・整列削減）は等価性一致のままMac nps +1.81%で採用しました（レベル追加なし）。</p>
+      <p class="hero-sub">ゼロから作っている Rust 製将棋エンジン <b>shogi-ai</b> の戦況ボードです。外部の棋譜や将棋ライブラリを使わず、自前データと実測だけで強くしていくプロジェクトの現在地をまとめています。ラウンド57では履歴表の欠陥とNNUE推論のNEON経路を測ってから分岐する形をとりました。NEON経路は等価性完全一致のままMac nps <b>+47.99%</b>で段階0採用しました（レベル追加なし、最強は<b>Lv22</b>のまま）。履歴キー分離とTT保存深さ整合化の束ねは選別20局・得点率50.0%でゲートを通過し、一次判定の対象です（未採用）。</p>
       <dl class="hero-facts">
         <div><dt>評価器</dt><dd>量子化 NNUE <small>（L1幅 256）</small></dd></div>
         <div><dt>採用</dt><dd>2026-12-24 <small>EXP-0062</small></dd></div>
@@ -180,6 +180,7 @@
       <button type="button" data-filter="infra" aria-pressed="false">基盤として採用</button>
     </div>
     <div class="exp-list" id="expList">
+      <article class="exp" data-kind="adopt"><div class="id">EXP-0068<small>2026-12-26</small></div><div class="exp-body"><h3>ラウンド57：測ってから分岐（NEON段階0採用・束ね選別通過）</h3><p>履歴衝突率は対局中蓄積条件で20.32%（局面ごと消去では5.70%、宣言の条件未指定を本人が蓄積条件で裁定）、履歴追い越しは0%で仮説を否定しました。NNUEアキュムレータ複数行融合更新のNEON経路は、固定60kノード50局面で結果完全一致、Mac nps中央値568,105→840,752（<b>+47.99%</b>）で段階0採用しました（レベル追加なし）。履歴キー分離（手番×駒種×移動先、上限50,000、探索ごと半減）とTT保存深さ整合化の束ねは、ミューテーション候補差分内missed 0、選別（固定60k・20局・両者NEON土台）<b>10勝0分10敗</b>・得点率<b>50.0%</b>で40%ゲートを通過しました。束ねの採用可否は一次判定（固定60k SPRT H1=+15、上限6,000局）以降で決めます。最強はLv22のままです。</p></div><span class="badge adopt">段階0採用</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0067<small>2026-12-26</small></div><div class="exp-body"><h3>ラウンド56：特徴量v2再学習（大きい試み段）</h3><p>EXP-0044で棄却された特徴量v2（持ち駒上限引き上げ＋手番特徴）を、ラウンド55で生成したLv21分布の500万局面で再学習し、対Lv22で判定しました。学習5エポック（holdout 0.0292→0.0286）と発火確認は通過しましたが、選別（固定60kノード20局）は<b>8勝0分12敗</b>・得点率<b>40.0%</b>で50%ゲート未達となり棄却しました（無効局0）。候補行とv2コードは差し戻し済みです。並行枠の段階0速度（SEE経路の割当・整列削減）は等価性100局面不一致0、Mac nps <b>+1.81%</b>で採用しました（レベル追加なし）。最強はLv22のままです。</p></div><span class="badge reject">棄却</span></article>
       <article class="exp" data-kind="adopt"><div class="id">EXP-0066<small>2026-12-25</small></div><div class="exp-body"><h3>ラウンド55：NNUE分布更新（大きい試み段）→ Lv22</h3><p>Lv21同士の自己対局で新規生成した局面（1,850シャード・5,429,750局面、SFEN初出で一意5,427,367局面）から500万局面を選別し、統合30k教師・WDL λ=1/3・scale=1050でLv21重みから5エポック再学習しました。holdoutはepoch1 0.0301→epoch5 0.0292と単調改善し候補はepoch5を選択。選別（固定60kノード20局）は<b>15勝0分5敗</b>・得点率<b>75.0%</b>、本判定（300ms、SPRT H0=0/H1=+35、上限1,000局、対Lv21）は<b>230局135勝1分94敗</b>・得点率<b>58.91%</b>・LLR <b>+2.978</b>でH1に到達し、無効局0で<b>Lv22として採用</b>しました（推定約+63 Elo）。探索の構成はLv21と同一で、重みだけの世代交代です。</p></div><span class="badge adopt">採用 → Lv22</span></article>
       <article class="exp" data-kind="reject"><div class="id">EXP-0065<small>2026-12-24</small></div><div class="exp-body"><h3>ラウンド54：singular extension診断（大きい試み段）</h3><p>検証条件を狭めた5設計を影診断しましたが、追加コスト・保持率・誤判定率のゲートを同時に満たす設計がなく、実装・判定を行わず閉じました。最強はLv21のままです。</p></div><span class="badge reject">診断で閉鎖</span></article>
