@@ -124,6 +124,12 @@ pub struct SearchConfig {
     /// 静止探索でSEE≤-200かつ王手にならない取る手を省略するか
     /// （ラウンド51候補S2、EXP-0062）。
     pub use_qsearch_see_prune: bool,
+    /// 履歴表のキーを（手番, 駒種, 移動先）に分離し、上限で飽和
+    /// させ、探索開始時に半減するか（ラウンド57候補、EXP-0068）。
+    pub use_history_key_split: bool,
+    /// TT保存深さと置換比較を王手延長前の名目深さで行うか
+    /// （ラウンド57候補、EXP-0068。定義はEXP-0059）。
+    pub use_tt_nominal_depth: bool,
 }
 
 impl SearchConfig {
@@ -148,6 +154,8 @@ impl SearchConfig {
         use_lmp: false,
         use_qsearch_tt: false,
         use_qsearch_see_prune: false,
+        use_history_key_split: false,
+        use_tt_nominal_depth: false,
     };
 }
 
@@ -546,6 +554,38 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json"),
     },
+    // Lv23候補（ラウンド57、EXP-0068、判定前・未採用）:
+    // 履歴キー分離＋スケール上限＋探索ごとの半減と、TT保存深さ
+    // 整合化（EXP-0059定義）の束ね。評価器はLv22と同じ重み
+    // （nnue_weights_lv23.json はLv22重みのコピー）。
+    // 棄却された場合はこの行ごと差し戻す。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            use_lmp: true,
+            use_qsearch_tt: true,
+            use_qsearch_see_prune: true,
+            use_history_key_split: true,
+            use_tt_nominal_depth: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv23.json"),
+    },
 ];
 
 /// 段階の総数（= 現在の最強のレベル）。
@@ -597,6 +637,46 @@ fn pv_move_plausible(board: &Board, m: u16) -> bool {
     }
 }
 
+/// 分離履歴表の要素数（手番2×駒種14×移動先81）。
+const HISTORY_SPLIT_SIZE: usize = 2 * 14 * 81;
+
+/// 分離履歴値の上限。追い越し実測最大21,420（1対局蓄積）の
+/// 約2.3倍で通常の蓄積を切り捨てず、成り加点100,000・キラー
+/// 加点1,000,000を下回るため、履歴が順序付けの設計スケールを
+/// 追い越すことは構造的に起きない（EXP-0068）。
+const HISTORY_SPLIT_CAP: i32 = 50_000;
+
+// 上限が成り加点100,000を下回ることをコンパイル時に保証する。
+const _: () = assert!(HISTORY_SPLIT_CAP < 100_000);
+
+/// 分離履歴表の添字を（手番, 駒種, 移動先）から返す。
+fn history_split_index(turn: i8, piece_type: i8, to: usize) -> usize {
+    let turn_idx = if turn == SENTE { 0 } else { 1 };
+    let piece_idx = (piece_type.abs() - 1).clamp(0, 13) as usize;
+    (turn_idx * 14 + piece_idx) * 81 + to.min(80)
+}
+
+/// 手を指す駒種を返す。打ち手は打つ駒種、盤上手は移動元の駒種
+/// （成り前。成駒は成駒種のまま）。
+fn history_piece_type(board: &Board, m: u16) -> i8 {
+    if move_is_drop(m) {
+        move_drop_type(m)
+    } else {
+        board.squares[move_from_sq(m) as usize].abs()
+    }
+}
+
+/// TTへ保存する深さを返す。use_tt_nominal_depth のときは王手
+/// 延長前の名目深さ、そうでなければ従来どおり延長後の深さ
+/// （EXP-0059凍結定義。探索深さ自体は変えない）。
+fn tt_store_depth(config: &SearchConfig, nominal_depth: i32, extended_depth: i32) -> i32 {
+    if config.use_tt_nominal_depth {
+        nominal_depth
+    } else {
+        extended_depth
+    }
+}
+
 /// 探索器。局面を渡して最善手と評価値を得る。
 pub struct Searcher {
     tt: Vec<TTEntry>,
@@ -606,6 +686,10 @@ pub struct Searcher {
     qtt: Vec<TTEntry>,
     killers: Vec<[u16; 2]>,
     history: Vec<i32>,
+    /// 分離履歴表（EXP-0068候補）。フラグ無効の段階では読み書き
+    /// しない。寿命は従来履歴と同じく探索間で消去せず、候補構成
+    /// では探索開始時に半減する。
+    history_split: Vec<i32>,
     /// 探索したノード数（直近の search_bestmove の分）。
     pub nodes: u64,
     deadline: Option<Instant>,
@@ -647,6 +731,7 @@ impl Default for Searcher {
             qtt: vec![TTEntry::EMPTY; TT_SIZE],
             killers: Vec::new(),
             history: vec![0; 65536],
+            history_split: vec![0; HISTORY_SPLIT_SIZE],
             nodes: 0,
             deadline: None,
             node_limit: None,
@@ -1046,6 +1131,7 @@ impl Searcher {
     ) -> (Option<u16>, i32) {
         self.nodes = 0;
         self.killers.clear();
+        self.decay_history_split();
         self.partial_root_diag = None;
         self.deadline = time_limit.map(|sec| Instant::now() + Duration::from_secs_f64(sec));
         self.node_limit = node_limit;
@@ -1319,6 +1405,7 @@ impl Searcher {
             .copied()
             .flatten()
             .unwrap_or(false);
+        let nominal_depth = depth;
         let mut depth = depth;
         if in_check_now {
             depth += 1;
@@ -1441,7 +1528,7 @@ impl Searcher {
             if alpha >= beta {
                 if !is_capture(board, m) {
                     self.record_killer(ply, m);
-                    self.history[m as usize] += depth * depth;
+                    self.record_history(board, m, depth);
                 }
                 break;
             }
@@ -1453,12 +1540,13 @@ impl Searcher {
         } else {
             0
         };
+        let store_depth = tt_store_depth(&self.config, nominal_depth, depth);
         let slot = &mut self.tt[(board.hash & TT_MASK) as usize];
-        if slot.hash != board.hash || depth >= i32::from(slot.depth) {
+        if slot.hash != board.hash || store_depth >= i32::from(slot.depth) {
             *slot = TTEntry {
                 hash: board.hash,
                 // 深さ254以下が前提。超えた場合は飽和させ、巻き戻しを防ぐ。
-                depth: depth.min(254) as u8,
+                depth: store_depth.min(254) as u8,
                 flag,
                 best_move: best_move.unwrap_or(0),
                 value: tt_store_value(best_score, ply),
@@ -1643,6 +1731,42 @@ impl Searcher {
         Ok(best)
     }
 
+    /// 順序付けに使う履歴加点を返す。候補構成では分離表、
+    /// 既存段階では従来表をそのまま使う。
+    fn history_bonus(&self, board: &Board, m: u16) -> i64 {
+        if self.config.use_history_key_split {
+            self.history_split
+                [history_split_index(board.turn, history_piece_type(board, m), move_to_sq(m))]
+                as i64
+        } else {
+            self.history[m as usize] as i64
+        }
+    }
+
+    /// βカットした静かな手を履歴へ記録する。候補構成では分離表へ
+    /// 上限で飽和させて加算し、既存段階では従来どおり無上限に
+    /// 加算する。malusは入れない（EXP-0046棄却済み）。
+    fn record_history(&mut self, board: &Board, m: u16, depth: i32) {
+        if self.config.use_history_key_split {
+            let idx = history_split_index(board.turn, history_piece_type(board, m), move_to_sq(m));
+            self.history_split[idx] =
+                (self.history_split[idx] + depth * depth).min(HISTORY_SPLIT_CAP);
+        } else {
+            self.history[m as usize] += depth * depth;
+        }
+    }
+
+    /// 探索開始時に分離履歴を半減する。対局中蓄積の利点を残し
+    /// つつ古い汚染を指数的に薄めるため、全消去はしない
+    /// （EXP-0068設計選択）。フラグ無効時は何もしない。
+    fn decay_history_split(&mut self) {
+        if self.config.use_history_key_split {
+            for v in &mut self.history_split {
+                *v /= 2;
+            }
+        }
+    }
+
     /// βカットを起こした静かな手を、その深さのキラー手として記録する。
     fn record_killer(&mut self, ply: i32, m: u16) {
         let ply = ply as usize;
@@ -1675,7 +1799,10 @@ impl Searcher {
         } else {
             [u16::MAX, u16::MAX]
         };
-        let history = &self.history;
+        let bonuses: Vec<i64> = moves
+            .iter()
+            .map(|&m| self.history_bonus(board, m))
+            .collect();
         let config = self.config;
         let items: Vec<PickerItem> = moves
             .into_iter()
@@ -1695,7 +1822,7 @@ impl Searcher {
                 if move_is_promotion(m) {
                     extra += 100_000;
                 }
-                extra += history[m as usize] as i64;
+                extra += bonuses[idx];
                 let capture = !move_is_drop(m) && board.squares[move_to_sq(m)] != 0;
                 if capture && config.use_see_ordering {
                     // SEEの上限は「取る駒の価値＋成り増分」。交換の
@@ -2555,7 +2682,7 @@ mod tests {
     // 差分が静かに広がると束ね判定の帰属が壊れるため固定する。
     #[test]
     fn difficulty_lv21_candidate_enables_qsearch_tt_and_see_prune_only() {
-        assert_eq!(difficulty_count(), 22);
+        assert_eq!(difficulty_count(), 23);
         assert!(difficulty_config(21).use_qsearch_tt);
         assert!(difficulty_config(21).use_qsearch_see_prune);
         for level in 1..=20 {
@@ -2577,7 +2704,7 @@ mod tests {
     // 静かに広がると判定の帰属（重みのみの差）が壊れるため固定する。
     #[test]
     fn difficulty_lv22_same_search_as_lv21_new_weights() {
-        assert_eq!(difficulty_count(), 22);
+        assert_eq!(difficulty_count(), 23);
         assert_eq!(difficulty_config(22), difficulty_config(21));
         assert_eq!(
             difficulty_level(22).evaluator,
@@ -2795,6 +2922,111 @@ mod tests {
         assert_eq!(s.killers[3], [333, u16::MAX]);
     }
 
+    // why: 履歴キーは（手番, 駒種, 移動先）で分離し、同一の組では
+    // 割れず、手番・駒種・移動先のいずれかが違えば分かれることが
+    // EXP-0068候補の定義そのものである。衝突率20.32%（対局中蓄積）
+    // の是正はこの分離でしか測れない。
+    #[test]
+    fn history_split_index_separates_turn_piece_and_to() {
+        let base = history_split_index(SENTE, PAWN, 40);
+        assert_eq!(base, history_split_index(SENTE, PAWN, 40));
+        assert_ne!(base, history_split_index(crate::board::GOTE, PAWN, 40));
+        assert_ne!(base, history_split_index(SENTE, GOLD, 40));
+        assert_ne!(base, history_split_index(SENTE, PAWN, 41));
+        assert!(base < HISTORY_SPLIT_SIZE);
+    }
+
+    // why: 履歴値は上限50,000で飽和し、成り加点10万・キラー加点
+    // 100万を決して追い越さないことがスケール是正の保証である。
+    // 深い探索の更新を繰り返しても上限を超えないことを固定する。
+    #[test]
+    fn history_split_value_saturates_at_cap() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let m = board.parse_usi_move("7g7f");
+        let mut s = Searcher::default();
+        s.config.use_history_key_split = true;
+        for _ in 0..1000 {
+            s.record_history(&board, m, 10);
+        }
+        assert_eq!(s.history_bonus(&board, m), HISTORY_SPLIT_CAP as i64);
+    }
+
+    // why: 探索開始時の半減で古い蓄積が指数的に薄まることが、
+    // 全消去せずに単調増加を止める設計の前提である。半減が
+    // 実際に効くことと、フラグ無効時は従来履歴が不変であることを
+    // 固定する。
+    #[test]
+    fn history_split_decays_by_half_at_search_start() {
+        let board = Board::from_sfen(STARTPOS_SFEN);
+        let m = board.parse_usi_move("7g7f");
+        let mut s = Searcher::default();
+        s.config.use_history_key_split = true;
+        s.record_history(&board, m, 10);
+        assert_eq!(s.history_bonus(&board, m), 100);
+        s.decay_history_split();
+        assert_eq!(s.history_bonus(&board, m), 50);
+        // フラグ無効時は従来表を使い、減衰の対象にならない
+        let mut s2 = Searcher::default();
+        s2.config.use_history_key_split = false;
+        s2.record_history(&board, m, 10);
+        s2.decay_history_split();
+        assert_eq!(s2.history_bonus(&board, m), 100);
+    }
+
+    // why: 打ち手の履歴キーは打つ駒種で決まり、同じ駒種・移動先の
+    // 盤上手と同じキーになることが宣言の定義である。駒種が違えば
+    // 分かれることも合わせて固定する。
+    #[test]
+    fn history_split_drop_uses_dropped_piece_type() {
+        let board = Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b GP 1");
+        let drop_gold = board.parse_usi_move("G*5e");
+        let drop_pawn = board.parse_usi_move("P*5e");
+        assert_eq!(history_piece_type(&board, drop_gold), GOLD);
+        assert_eq!(history_piece_type(&board, drop_pawn), PAWN);
+        assert_ne!(
+            history_split_index(
+                board.turn,
+                history_piece_type(&board, drop_gold),
+                move_to_sq(drop_gold)
+            ),
+            history_split_index(
+                board.turn,
+                history_piece_type(&board, drop_pawn),
+                move_to_sq(drop_pawn)
+            )
+        );
+    }
+
+    // why: TT保存深さは王手延長前の名目深さとし、探索深さ自体は
+    // 変えないことがEXP-0059の凍結定義である。フラグ有効時は
+    // 名目深さ、無効時は従来どおり延長後の深さを返すことを固定する。
+    #[test]
+    fn tt_store_depth_uses_nominal_when_enabled() {
+        let mut config = SearchConfig::BASE;
+        config.use_tt_nominal_depth = true;
+        assert_eq!(tt_store_depth(&config, 3, 4), 3);
+        config.use_tt_nominal_depth = false;
+        assert_eq!(tt_store_depth(&config, 3, 4), 4);
+    }
+
+    // why: Lv23候補行はLv22構成に束ね2部品だけを足したもので、
+    // 既存レベルの構成を変えないことが判定の帰属の前提である。
+    #[test]
+    fn lv23_candidate_adds_only_bundle_flags() {
+        let lv22 = difficulty_config(22);
+        let lv23 = difficulty_config(23);
+        assert!(!lv22.use_history_key_split && !lv22.use_tt_nominal_depth);
+        assert!(lv23.use_history_key_split && lv23.use_tt_nominal_depth);
+        let mut expected = lv22;
+        expected.use_history_key_split = true;
+        expected.use_tt_nominal_depth = true;
+        assert_eq!(lv23, expected);
+        assert_eq!(
+            difficulty_level(23).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv23.json")
+        );
+    }
+
     // why: 並び替えは Difficulty の段階で意味が変わる。最強構成
     // （Lv5）では損な取る手が静かな手より後ろへ下がり、Lv1 では
     // MVV-LVA の加点で取る手が前に出ることを、同じ局面で固定する。
@@ -2865,7 +3097,10 @@ mod tests {
         let promo = pick(&mut board, "3c3b+");
         let hist = pick(&mut board, "5i6i");
         let plain = pick(&mut board, "1h2h");
-        let mut s = Searcher::default();
+        let mut s = Searcher {
+            config: difficulty_config(22),
+            ..Searcher::default()
+        };
         s.record_killer(0, killer2);
         s.record_killer(0, killer1);
         s.history[hist as usize] = 5000;
@@ -4131,7 +4366,20 @@ mod tests {
                 if move_is_promotion(m) {
                     extra += 100_000;
                 }
-                extra += searcher.history[m as usize] as i64;
+                extra += if config.use_history_key_split {
+                    // 参照側でも添字式を書き写し、製品側の
+                    // history_split_index とは経路を共有しない。
+                    let turn_idx = if board.turn == SENTE { 0 } else { 1 };
+                    let piece = if move_is_drop(m) {
+                        move_drop_type(m)
+                    } else {
+                        board.squares[move_from_sq(m) as usize].abs()
+                    };
+                    let piece_idx = (piece.abs() - 1).clamp(0, 13) as usize;
+                    searcher.history_split[(turn_idx * 14 + piece_idx) * 81 + move_to_sq(m)] as i64
+                } else {
+                    searcher.history[m as usize] as i64
+                };
                 let capture = !move_is_drop(m) && board.squares[move_to_sq(m)] != 0;
                 let score = if capture && config.use_see_ordering {
                     let s = config_see(board, m, &config) as i64;
@@ -4184,6 +4432,12 @@ mod tests {
                 use_see_hand_value: true,
                 ..SearchConfig::BASE
             },
+            SearchConfig {
+                use_see_ordering: true,
+                demote_losing_captures: true,
+                use_history_key_split: true,
+                ..SearchConfig::BASE
+            },
         ];
         // 置換表の確保が重いため、探索器は局面ごとに作らない。
         let mut searchers: Vec<Searcher> = configs
@@ -4202,6 +4456,12 @@ mod tests {
                 for (&config, searcher) in configs.iter().zip(searchers.iter_mut()) {
                     searcher.record_killer(0, legal[legal.len() / 2]);
                     searcher.history[legal[legal.len() / 3] as usize] = 12345;
+                    let hm = legal[legal.len() / 3];
+                    searcher.history_split[history_split_index(
+                        board.turn,
+                        history_piece_type(board, hm),
+                        move_to_sq(hm),
+                    )] = 12345;
                     let tt = Some(legal[legal.len() / 4]);
                     let expected = reference_ordered_moves(searcher, board, &legal, tt, 0);
                     let mut picker = searcher.move_picker(board, legal.clone(), tt, 0);
@@ -4390,13 +4650,22 @@ mod tests {
         // 後手は27点で宣言可能だが手番は先手。先手飛車5eが5gの金を
         // 取れば後手は26点に落ちて宣言できなくなる。
         let mut board = Board::from_sfen("4K4/9/9/9/4R4/9/ggggggg2/1b5b1/1r2k2r1 b - 1");
-        let mut searcher = Searcher::default();
+        // Lv22構成に固定する。Lv23候補（TT名目深さ）では割引
+        // ヒットが消えて宣言筋を深く読み、同じ手でも評価が
+        // 詰み水準になる（EXP-0068実装時の確認。ノード205→583）。
+        let mut searcher = Searcher {
+            config: difficulty_config(22),
+            ..Searcher::default()
+        };
         let (m, score) = searcher.search_bestmove(&mut board, 3, None, None);
         assert_eq!(m, Some(board.parse_usi_move("5e5g")));
         assert!(score > -MATE_SCORE + 1000, "score={score}");
         // 阻止手段がない（先手は玉のみ）場合は宣言を許す負けになる。
         let mut board = Board::from_sfen("4K4/9/9/9/9/9/ggggggg2/1b5b1/1r2k2r1 b - 1");
-        let mut searcher = Searcher::default();
+        let mut searcher = Searcher {
+            config: difficulty_config(22),
+            ..Searcher::default()
+        };
         let (_m, score) = searcher.search_bestmove(&mut board, 3, None, None);
         assert!(score < -MATE_SCORE + 1000, "score={score}");
     }
