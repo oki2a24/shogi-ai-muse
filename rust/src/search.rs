@@ -15,11 +15,7 @@ use crate::board::{
     HAND_TYPES, KING, KNIGHT, LANCE, PAWN, ROOK, SENTE, SILVER,
 };
 use crate::evaluate::{evaluate, piece_value};
-use crate::nnue::{
-    hand_count_over_v1_cap, hand_feature, hand_feature_v2, hand_order,
-    note_v2_hand_over_cap_applied, note_v2_stm_applied, piece_feature, piece_feature_v2,
-    stm_feature, InferenceNet, Network,
-};
+use crate::nnue::{hand_feature, hand_order, piece_feature, InferenceNet, Network};
 
 /// 詰みのスコア。これより絶対値が大きい評価値は詰み筋を表す。
 pub const MATE_SCORE: i32 = 1_000_000;
@@ -550,39 +546,9 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json"),
     },
-    // Lv23候補（ラウンド56、EXP-0067で判定。未採用）:
-    // 特徴量v2（持ち駒上限引き上げ＋手番特徴）でRound 55
-    // コーパスを再学習した重み。探索構成はLv22と同一。
-    // 棄却された場合はこの行ごと差し戻す。候補重みは判定用に
-    // 別途配置し、採用確定までweights/には置かない。
-    DifficultyLevel {
-        search: SearchConfig {
-            use_nmp: true,
-            use_lmr: true,
-            use_see_ordering: true,
-            demote_losing_captures: true,
-            use_root_prev_best: true,
-            use_drop_lmr: true,
-            use_see_promotion_gain: true,
-            use_see_hand_value: true,
-            use_partial_root: true,
-            use_partial_root_lower_bound: true,
-            use_qsearch_mate1_drop: true,
-            qsearch_mate1_safe_limit: 3,
-            use_qsearch_mate1_board: true,
-            qsearch_mate1_board_safe_limit: 2,
-            qsearch_mate1_drop_any_hand: true,
-            qsearch_mate1_board_radius: 1,
-            use_lmp: true,
-            use_qsearch_tt: true,
-            use_qsearch_see_prune: true,
-            ..SearchConfig::BASE
-        },
-        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv23.json"),
-    },
 ];
 
-/// 段階の総数（判定中の候補行を含む。既定段階はこの値）。
+/// 段階の総数（= 現在の最強のレベル）。
 pub fn difficulty_count() -> i32 {
     DIFFICULTY_LEVELS.len() as i32
 }
@@ -935,29 +901,9 @@ impl Searcher {
             board.squares[from as usize]
         };
         let king_move = mover.abs() == KING;
-        let v2 = net.is_v2();
-        // 特徴量版に合わせた特徴インデックスの取得。v2では上限超
-        // 持ち駒バケットの適用を発火カウンタへ数える。
-        let piece_f = |perspective: i8, king_sq: usize, sq: usize, piece: i8| {
-            if v2 {
-                piece_feature_v2(perspective, king_sq, sq, piece)
-            } else {
-                piece_feature(perspective, king_sq, sq, piece)
-            }
-        };
-        let hand_f = |perspective: i8, is_enemy: bool, order: usize, count: usize| {
-            if v2 {
-                if hand_count_over_v1_cap(order, count) {
-                    note_v2_hand_over_cap_applied(true);
-                }
-                hand_feature_v2(perspective, is_enemy, order, count)
-            } else {
-                hand_feature(perspective, is_enemy, order, count)
-            }
-        };
         // 両視点の更新列を先に集め、使う重み行を先読みしてから
         // まとめて適用する（適用中のメモリ待ちを隠すため）。
-        let mut updates_buf = [[(0usize, 0i32); 6]; 2];
+        let mut updates_buf = [[(0usize, 0i32); 5]; 2];
         let mut updates_len = [0usize; 2];
         for (pi, perspective) in [SENTE, -SENTE].into_iter().enumerate() {
             if king_move && perspective == color {
@@ -966,16 +912,16 @@ impl Searcher {
             let king_sq = board.king_square(perspective);
             // この視点の半分への更新を集め、1パスでまとめて適用
             // する（最大で移動元・取った駒・持ち駒増減2件・
-            // 移動先・手番特徴の6件）。
+            // 移動先の5件）。
             let updates = &mut updates_buf[pi];
             let mut n_updates = 0;
             if !is_drop && !king_move {
-                let f = piece_f(perspective, king_sq, from as usize, mover);
+                let f = piece_feature(perspective, king_sq, from as usize, mover);
                 updates[n_updates] = (f, -1);
                 n_updates += 1;
             }
             if captured != 0 {
-                let f = piece_f(perspective, king_sq, to, captured);
+                let f = piece_feature(perspective, king_sq, to, captured);
                 updates[n_updates] = (f, -1);
                 n_updates += 1;
                 let demoted = demote_to(captured.abs());
@@ -989,11 +935,11 @@ impl Searcher {
                     let pre = board.hands[if color == SENTE { 0 } else { 1 }]
                         [hand_index(base) as usize] as usize;
                     if pre >= 1 {
-                        let f = hand_f(perspective, is_enemy, order, pre);
+                        let f = hand_feature(perspective, is_enemy, order, pre);
                         updates[n_updates] = (f, -1);
                         n_updates += 1;
                     }
-                    let f = hand_f(perspective, is_enemy, order, pre + 1);
+                    let f = hand_feature(perspective, is_enemy, order, pre + 1);
                     updates[n_updates] = (f, 1);
                     n_updates += 1;
                 }
@@ -1004,11 +950,11 @@ impl Searcher {
                     let is_enemy = color != perspective;
                     let pre = board.hands[if color == SENTE { 0 } else { 1 }]
                         [hand_index(base) as usize] as usize;
-                    let f = hand_f(perspective, is_enemy, order, pre);
+                    let f = hand_feature(perspective, is_enemy, order, pre);
                     updates[n_updates] = (f, -1);
                     n_updates += 1;
                     if pre >= 2 {
-                        let f = hand_f(perspective, is_enemy, order, pre - 1);
+                        let f = hand_feature(perspective, is_enemy, order, pre - 1);
                         updates[n_updates] = (f, 1);
                         n_updates += 1;
                     }
@@ -1020,19 +966,9 @@ impl Searcher {
                 } else {
                     mover
                 };
-                let f = piece_f(perspective, king_sq, to, placed);
+                let f = piece_feature(perspective, king_sq, to, placed);
                 updates[n_updates] = (f, 1);
                 n_updates += 1;
-            }
-            if v2 {
-                // 手番特徴は着手で反転する。指した側の視点では
-                // 有効だったものが消え、相手の視点で有効になる。
-                // 玉が動いた視点は refresh で再計算されるため
-                // ここには来ない（上の continue）。
-                let sign = if perspective == color { -1 } else { 1 };
-                updates[n_updates] = (stm_feature(perspective), sign);
-                n_updates += 1;
-                note_v2_stm_applied(true);
             }
             updates_len[pi] = n_updates;
         }
@@ -1057,23 +993,11 @@ impl Searcher {
         self.acc_stack.push(acc);
     }
 
-    /// アキュムレータを維持しながらヌルムーブする。
-    ///
-    /// 盤面の特徴は不変だが、特徴量版v2では手番特徴が両視点で
-    /// 反転するため、その分だけ差分更新する。
+    /// アキュムレータを維持しながらヌルムーブする（特徴は不変）。
     fn do_null(&mut self, board: &mut Board) {
-        let color = board.turn;
         board.make_null_move();
-        if matches!(self.evaluator, Evaluator::Nnue(_)) {
-            let mut top = self.acc_clone_top();
-            if let Evaluator::Nnue(net) = &self.evaluator {
-                if net.is_v2() {
-                    net.acc_add_q(&mut top, stm_feature(color), -1);
-                    net.acc_add_q(&mut top, stm_feature(-color), 1);
-                    note_v2_stm_applied(true);
-                    note_v2_stm_applied(true);
-                }
-            }
+        if let Evaluator::Nnue(_) = self.evaluator {
+            let top = self.acc_clone_top();
             self.acc_stack.push(top);
         }
     }
@@ -2626,7 +2550,7 @@ mod tests {
     // 差分が静かに広がると束ね判定の帰属が壊れるため固定する。
     #[test]
     fn difficulty_lv21_candidate_enables_qsearch_tt_and_see_prune_only() {
-        assert_eq!(difficulty_count(), 23);
+        assert_eq!(difficulty_count(), 22);
         assert!(difficulty_config(21).use_qsearch_tt);
         assert!(difficulty_config(21).use_qsearch_see_prune);
         for level in 1..=20 {
@@ -2648,25 +2572,11 @@ mod tests {
     // 静かに広がると判定の帰属（重みのみの差）が壊れるため固定する。
     #[test]
     fn difficulty_lv22_same_search_as_lv21_new_weights() {
-        assert_eq!(difficulty_count(), 23);
+        assert_eq!(difficulty_count(), 22);
         assert_eq!(difficulty_config(22), difficulty_config(21));
         assert_eq!(
             difficulty_level(22).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json")
-        );
-    }
-
-    // why: Lv23候補（ラウンド56、EXP-0067）は特徴量v2の重み
-    // だけがLv22と違い、探索構成は同一でなければならない。
-    // 段階表の差分が静かに広がると判定の帰属（特徴量のみの差）
-    // が壊れるため固定する。判定前であり未採用。
-    #[test]
-    fn difficulty_lv23_candidate_same_search_as_lv22_new_weights() {
-        assert_eq!(difficulty_count(), 23);
-        assert_eq!(difficulty_config(23), difficulty_config(22));
-        assert_eq!(
-            difficulty_level(23).evaluator,
-            LevelEvaluator::QuantizedNnue("nnue_weights_lv23.json")
         );
     }
 
@@ -4104,95 +4014,6 @@ mod tests {
             check(&searcher, &board);
         }
         assert_eq!(searcher.acc_stack.len(), 1);
-    }
-
-    // why: 特徴量版v2では手番特徴が着手・ヌルムーブのたびに
-    // 両視点で反転し、持ち駒も従来上限超の枚数を区別する。
-    // 差分更新がこれらを取りこぼすと探索中の評価が静かに壊れる
-    // ため、v2ネットでランダム対局とヌルムーブを混ぜ、全計算と
-    // の一致を固定する。手番行は非ゼロ・視点ごとに異なる値に
-    // する（関数保存拡張のゼロ行では符号の取り違えが検出でき
-    // なかったEXP-0044の教訓）。
-    #[test]
-    fn accumulator_v2_matches_full_recompute() {
-        use crate::nnue::{stm_feature, Network, Rng};
-        let mut expanded = Network::new_with_l1(1, 64).expand_to_v2();
-        for v in expanded.w1[stm_feature(SENTE)].iter_mut() {
-            *v = 0.05;
-        }
-        for v in expanded.w1[stm_feature(-SENTE)].iter_mut() {
-            *v = -0.03;
-        }
-        let net = InferenceNet::from_network(&expanded);
-        let mut searcher = Searcher::default();
-        searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(
-            &expanded,
-        ))));
-        let mut board = Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b 4G6P2S2LP2p 1");
-        searcher.acc_stack.push(net.accumulate_q(&board));
-        let check = |searcher: &Searcher, board: &Board| {
-            assert_eq!(searcher.acc_stack.last().unwrap(), &net.accumulate_q(board));
-        };
-        check(&searcher, &board);
-        // ヌルムーブでも手番特徴は反転する。
-        searcher.do_null(&mut board);
-        check(&searcher, &board);
-        searcher.undo_move(&mut board);
-        check(&searcher, &board);
-        let mut rng = Rng::new(43);
-        let mut played = Vec::new();
-        for _ in 0..120 {
-            let legal = board.legal_moves();
-            if legal.is_empty() {
-                break;
-            }
-            let m = legal[rng.below(legal.len())];
-            searcher.do_move(&mut board, m);
-            played.push(m);
-            check(&searcher, &board);
-        }
-        while played.pop().is_some() {
-            searcher.undo_move(&mut board);
-            check(&searcher, &board);
-        }
-        assert_eq!(searcher.acc_stack.len(), 1);
-    }
-
-    // why: 判定前の発火証拠として、v2重みの実探索経路で手番
-    // 特徴と上限超持ち駒バケットが実際に使われ（カウンタ>0）、
-    // v1重みの探索では一切発火しない（禁止ケース=0）ことを
-    // 固定する。配線漏れがあると候補が別物として判定される。
-    #[test]
-    fn v2発火カウンタは実探索で増えv1では増えない() {
-        use crate::nnue::{reset_v2_firing_counters, v2_firing_counters, Network};
-        let sfen = "8k/9/9/3K5/9/9/9/9/9 b 4G6P 1";
-        let mut searcher = Searcher {
-            config: difficulty_config(22),
-            ..Searcher::default()
-        };
-        searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(
-            &Network::new_with_l1(1, 64).expand_to_v2(),
-        ))));
-        reset_v2_firing_counters();
-        let mut board = Board::from_sfen(sfen);
-        searcher.search_bestmove(&mut board, 3, None, None);
-        let c = v2_firing_counters();
-        assert!(c.stm > 0, "stm={}", c.stm);
-        assert!(c.hand_over_cap > 0, "hand_over_cap={}", c.hand_over_cap);
-        assert_eq!(c.forbidden, 0);
-        // v1重みでは同じ探索でもカウンタは一切増えない。
-        let mut searcher = Searcher {
-            config: difficulty_config(22),
-            ..Searcher::default()
-        };
-        searcher.set_evaluator(Evaluator::Nnue(Box::new(InferenceNet::from_network(
-            &Network::new_with_l1(1, 64),
-        ))));
-        reset_v2_firing_counters();
-        let mut board = Board::from_sfen(sfen);
-        searcher.search_bestmove(&mut board, 3, None, None);
-        let c = v2_firing_counters();
-        assert_eq!((c.stm, c.hand_over_cap, c.forbidden), (0, 0, 0));
     }
 
     // why: 同種の駒を持ち駒に既に持っている状態でその駒を取る手は、

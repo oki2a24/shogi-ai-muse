@@ -30,15 +30,6 @@ const BOARD_FEATURES: usize = 26 * 17 * 9;
 pub const INPUT_HALF: usize = BOARD_FEATURES + 32;
 /// 特徴量の総数（2視点分）。
 pub const INPUT_DIM: usize = INPUT_HALF * 2;
-/// 特徴量版v2の1視点分の特徴量数（盤上＋持ち駒76＋手番1）。
-///
-/// v2は持ち駒枚数の区別上限を物理的最大まで引き上げ、手番特徴を
-/// 足したもの（EXP-0044で定義、EXP-0067で再学習）。版は重み
-/// ファイルのw1行数（v1=INPUT_DIM、v2=INPUT_DIM_V2）で判定し、
-/// 既存レベルの重みと挙動は変えない。
-pub const INPUT_HALF_V2: usize = BOARD_FEATURES + 76 + 1;
-/// 特徴量版v2の特徴量の総数（2視点分）。
-pub const INPUT_DIM_V2: usize = INPUT_HALF_V2 * 2;
 const GRAD_CLIP: f64 = 0.05;
 
 /// 量子化尾部でのアキュムレータの量子化スケール（2の冪）。
@@ -75,38 +66,13 @@ const TYPE_INDEX: [i32; 15] = [-1, 0, 1, 2, 3, 4, 5, 6, -1, 7, 8, 9, 10, 11, 12]
 const HAND_CAPS: [usize; 7] = [2, 2, 2, 2, 2, 2, 4];
 /// 持ち駒特徴の開始位置。HAND_TYPESの順。
 const HAND_OFFSETS: [usize; 7] = [0, 2, 4, 6, 8, 10, 12];
-/// v2の持ち駒特徴の個数上限（物理的最大）。HAND_TYPESの順。
-const HAND_CAPS_V2: [usize; 7] = [2, 2, 4, 4, 4, 4, 18];
-/// v2の持ち駒特徴の開始位置。HAND_TYPESの順。
-const HAND_OFFSETS_V2: [usize; 7] = [0, 2, 4, 8, 12, 16, 20];
-/// v2で片側（自分または相手）の持ち駒特徴の総数。
-const HAND_FEATURES_V2: usize = 38;
 
 /// 指定視点での、盤上の駒1枚分の特徴量インデックスを返す。
 ///
 /// king_sq は視点側の玉の位置（回転前の座標）。sq と piece は
 /// 回転前の盤面座標と符号付き駒種。
 pub fn piece_feature(perspective: i8, king_sq: usize, sq: usize, piece: i8) -> usize {
-    piece_feature_in(perspective, king_sq, sq, piece, INPUT_HALF)
-}
-
-/// 特徴量版v2での盤上の駒1枚分の特徴量インデックスを返す。
-///
-/// 盤上特徴の並びはv1と同一で、後手視点の開始位置だけが
-/// INPUT_HALF_V2 になる。
-pub fn piece_feature_v2(perspective: i8, king_sq: usize, sq: usize, piece: i8) -> usize {
-    piece_feature_in(perspective, king_sq, sq, piece, INPUT_HALF_V2)
-}
-
-/// 1視点分の特徴量数を指定して盤上特徴のインデックスを返す。
-fn piece_feature_in(
-    perspective: i8,
-    king_sq: usize,
-    sq: usize,
-    piece: i8,
-    input_half: usize,
-) -> usize {
-    let base = if perspective == SENTE { 0 } else { input_half };
+    let base = if perspective == SENTE { 0 } else { INPUT_HALF };
     let (mut kx, mut ky) = ((king_sq % 9) as i32, (king_sq / 9) as i32);
     let (x, y) = ((sq % 9) as i32, (sq / 9) as i32);
     let (px, py, own) = if perspective == SENTE {
@@ -129,45 +95,6 @@ pub fn hand_feature(perspective: i8, is_enemy: bool, order: usize, count: usize)
     let base = if perspective == SENTE { 0 } else { INPUT_HALF };
     let bucket = count.min(HAND_CAPS[order]) - 1;
     base + BOARD_FEATURES + if is_enemy { 16 } else { 0 } + HAND_OFFSETS[order] + bucket
-}
-
-/// 特徴量版v2での持ち駒の特徴量インデックスを返す。
-///
-/// 枚数の区別上限は物理的最大（HAND_CAPS_V2）まで引き上げて
-/// あるため、通常の局面では枚数そのものが区別される。
-pub fn hand_feature_v2(perspective: i8, is_enemy: bool, order: usize, count: usize) -> usize {
-    let base = if perspective == SENTE {
-        0
-    } else {
-        INPUT_HALF_V2
-    };
-    let bucket = count.min(HAND_CAPS_V2[order]) - 1;
-    base + BOARD_FEATURES
-        + if is_enemy { HAND_FEATURES_V2 } else { 0 }
-        + HAND_OFFSETS_V2[order]
-        + bucket
-}
-
-/// 特徴量版v2の手番特徴のインデックスを返す。
-///
-/// この特徴は視点側が手番のときにだけ有効になる。着手のたびに
-/// 両視点で有効・無効が入れ替わるため、差分更新では毎手
-/// 両視点に1行ずつ現れる。
-pub fn stm_feature(perspective: i8) -> usize {
-    let base = if perspective == SENTE {
-        0
-    } else {
-        INPUT_HALF_V2
-    };
-    base + BOARD_FEATURES + HAND_FEATURES_V2 * 2
-}
-
-/// 持ち駒枚数がv1の区別上限を超えているかを返す。
-///
-/// v2固有の持ち駒バケットが使われる局面・更新の判定に使う
-/// （発火カウンタ用）。order は HAND_TYPES 内の位置。
-pub fn hand_count_over_v1_cap(order: usize, count: usize) -> bool {
-    count > HAND_CAPS[order]
 }
 
 /// 駒種（符号付き）から HAND_TYPES 内の位置を返す。持ち駒にならない
@@ -203,125 +130,6 @@ pub fn extract_features(board: &Board) -> Vec<u32> {
         }
     }
     features
-}
-
-/// 特徴量版v2で局面から有効な特徴量のインデックス列を返す。
-///
-/// 盤上・持ち駒の扱いは extract_features と同じで、持ち駒の
-/// 枚数上限が物理的最大まで上がり、手番側の視点に手番特徴が
-/// 1つ加わる点だけが違う。
-pub fn extract_features_v2(board: &Board) -> Vec<u32> {
-    let mut features = Vec::with_capacity(80);
-    for perspective in [SENTE, -SENTE] {
-        let king_sq = board.king_square(perspective);
-        for (sq, &piece) in board.squares.iter().enumerate() {
-            if piece == 0 || piece.abs() == KING {
-                continue;
-            }
-            features.push(piece_feature_v2(perspective, king_sq, sq, piece) as u32);
-        }
-        for (is_enemy, color) in [(false, perspective), (true, -perspective)] {
-            let hand = &board.hands[if color == SENTE { 0 } else { 1 }];
-            for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
-                let count = hand[hand_index(piece_type) as usize] as usize;
-                if count == 0 {
-                    continue;
-                }
-                features.push(hand_feature_v2(perspective, is_enemy, i, count) as u32);
-            }
-        }
-        if board.turn == perspective {
-            features.push(stm_feature(perspective) as u32);
-        }
-    }
-    features
-}
-
-/// 重みの特徴量総数（w1行数）に合わせて特徴量列を返す。
-///
-/// INPUT_DIM_V2 ならv2、それ以外はv1として抽出する。学習・
-/// 評価ツールが初期重みの版に追随するための入口。
-pub fn extract_features_for(board: &Board, input_dim: usize) -> Vec<u32> {
-    if input_dim == INPUT_DIM_V2 {
-        extract_features_v2(board)
-    } else {
-        extract_features(board)
-    }
-}
-
-/// v2固有特徴の発火カウンタ（判定前の発火証拠用）。
-///
-/// stm は手番特徴行の適用回数、hand_over_cap はv1上限超の
-/// 持ち駒バケット行の適用回数、forbidden はv1重みに対して
-/// v2固有特徴を適用しようとした回数（配線が正しければ常に0）。
-/// カウンタはスレッドローカルで、探索は単一スレッドのため
-/// 競合はない。増分はv2経路でのみ行い、v1経路の速度には
-/// 影響しない。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct V2FiringCounters {
-    /// 手番特徴行の適用回数。
-    pub stm: u64,
-    /// v1上限超の持ち駒バケット行の適用回数。
-    pub hand_over_cap: u64,
-    /// v1重みへのv2固有特徴の適用試行回数（禁止ケース）。
-    pub forbidden: u64,
-}
-
-thread_local! {
-    static V2_COUNTERS: std::cell::Cell<V2FiringCounters> =
-        const { std::cell::Cell::new(V2FiringCounters { stm: 0, hand_over_cap: 0, forbidden: 0 }) };
-}
-
-/// v2発火カウンタの現在値を返す。
-pub fn v2_firing_counters() -> V2FiringCounters {
-    V2_COUNTERS.with(|c| c.get())
-}
-
-/// v2発火カウンタをゼロに戻す。
-pub fn reset_v2_firing_counters() {
-    V2_COUNTERS.with(|c| c.set(V2FiringCounters::default()));
-}
-
-/// 手番特徴行の適用を数える。v1重みへの適用は禁止ケースとして数える。
-pub(crate) fn note_v2_stm_applied(is_v2: bool) {
-    V2_COUNTERS.with(|c| {
-        let mut v = c.get();
-        if is_v2 {
-            v.stm += 1;
-        } else {
-            v.forbidden += 1;
-        }
-        c.set(v);
-    });
-}
-
-/// v1上限超の持ち駒バケット行の適用を数える。
-/// v1重みへの適用は禁止ケースとして数える。
-pub(crate) fn note_v2_hand_over_cap_applied(is_v2: bool) {
-    V2_COUNTERS.with(|c| {
-        let mut v = c.get();
-        if is_v2 {
-            v.hand_over_cap += 1;
-        } else {
-            v.forbidden += 1;
-        }
-        c.set(v);
-    });
-}
-
-/// 局面の持ち駒のうち、v1上限超バケットが使われる件数を
-/// 1視点分について数える（発火カウンタ用）。
-fn hand_over_cap_instances(board: &Board) -> u64 {
-    let mut n = 0;
-    for hand in &board.hands {
-        for (i, &piece_type) in HAND_TYPES.iter().enumerate() {
-            let count = hand[hand_index(piece_type) as usize] as usize;
-            if hand_count_over_v1_cap(i, count) {
-                n += 1;
-            }
-        }
-    }
-    n
 }
 
 /// splitmix64による決定的な乱数生成器（初期化と学習のシャッフル用）。
@@ -453,64 +261,6 @@ impl Network {
         self.l1
     }
 
-    /// 特徴量の総数（w1の行数）を返す。版の判定に使う。
-    pub fn input_dim(&self) -> usize {
-        self.w1.len()
-    }
-
-    /// 1視点分の特徴量数を返す。
-    pub fn input_half(&self) -> usize {
-        self.w1.len() / 2
-    }
-
-    /// 特徴量版v2かどうかを返す。
-    pub fn is_v2(&self) -> bool {
-        self.w1.len() == INPUT_DIM_V2
-    }
-
-    /// v1の重みを関数保存的にv2へ拡張したネットワークを返す。
-    ///
-    /// 盤上特徴行は同一位置へ移し、持ち駒は従来上限以下の
-    /// バケット行をそのまま、上限超バケットは従来上限行の複製、
-    /// 手番特徴行はゼロにする。拡張直後の評価は全局面で元の
-    /// ネットワークと完全一致する。既にv2なら複製を返す。
-    pub fn expand_to_v2(&self) -> Network {
-        if self.is_v2() {
-            return self.clone();
-        }
-        let mut w1 = vec![vec![0.0; self.l1]; INPUT_DIM_V2];
-        for perspective in [SENTE, -SENTE] {
-            let old_base = if perspective == SENTE { 0 } else { INPUT_HALF };
-            let new_base = if perspective == SENTE {
-                0
-            } else {
-                INPUT_HALF_V2
-            };
-            w1[new_base..new_base + BOARD_FEATURES]
-                .clone_from_slice(&self.w1[old_base..old_base + BOARD_FEATURES]);
-            for is_enemy in [false, true] {
-                for (order, &cap) in HAND_CAPS_V2.iter().enumerate() {
-                    for count in 1..=cap {
-                        let old = hand_feature(perspective, is_enemy, order, count);
-                        let new = hand_feature_v2(perspective, is_enemy, order, count);
-                        w1[new] = self.w1[old].clone();
-                    }
-                }
-            }
-        }
-        Network {
-            l1: self.l1,
-            w1,
-            b1: self.b1.clone(),
-            w2: self.w2.clone(),
-            b2: self.b2,
-            w3: self.w3.clone(),
-            b3: self.b3,
-            w4: self.w4,
-            b4: self.b4,
-        }
-    }
-
     /// 特徴量列から先手視点の評価値（実数）を返す。
     pub fn forward(&self, features: &[u32]) -> f64 {
         self.forward_cache(features).0
@@ -520,10 +270,9 @@ impl Network {
     fn forward_cache(&self, features: &[u32]) -> (f64, Cache) {
         let l1 = self.l1;
         let mut acc = self.b1.clone();
-        let input_half = self.input_half();
         for &f in features {
             let row = &self.w1[f as usize];
-            let half = if (f as usize) < input_half { 0 } else { l1 };
+            let half = if (f as usize) < INPUT_HALF { 0 } else { l1 };
             for j in 0..l1 {
                 acc[half + j] += row[j];
             }
@@ -642,9 +391,8 @@ impl Network {
         for k in 0..l1 * 2 {
             self.b1[k] -= lr * dx[k];
         }
-        let input_half = self.input_half();
         for &f in features {
-            let half = if (f as usize) < input_half { 0 } else { l1 };
+            let half = if (f as usize) < INPUT_HALF { 0 } else { l1 };
             let row = &mut self.w1[f as usize];
             for j in 0..l1 {
                 row[j] -= lr * dx[half + j];
@@ -732,8 +480,7 @@ impl Network {
         let matrix = |key: &str| -> Result<Vec<Vec<f64>>, String> { get(key)?.as_matrix() };
         let vector = |key: &str| -> Result<Vec<f64>, String> { get(key)?.as_vector() };
         let w1_raw = matrix("w1")?;
-        // 特徴量版はw1行数で判定する（v1=INPUT_DIM、v2=INPUT_DIM_V2）。
-        if (w1_raw.len() != INPUT_DIM && w1_raw.len() != INPUT_DIM_V2) || w1_raw.is_empty() {
+        if w1_raw.len() != INPUT_DIM || w1_raw.is_empty() {
             return Err("w1の形状が想定と違います".to_string());
         }
         // 第1層の幅は重みファイルから決まる（行の長さ）。既存の
@@ -799,8 +546,6 @@ impl Network {
 pub struct InferenceNet {
     /// 第1層（アキュムレータ）の視点ごとの次元数。
     l1: usize,
-    /// 1視点分の特徴量数。特徴量版（v1/v2）はこれで決まる。
-    input_half: usize,
     /// 第1層の重み（特徴量×l1 を1本に平坦化したもの）。
     /// 行ごとの Vec にすると内積のたびに間接参照が増えて
     /// 探索が大きく遅くなるため、推論側は連続メモリに保つ。
@@ -866,7 +611,6 @@ impl InferenceNet {
             .collect();
         InferenceNet {
             l1: net.l1,
-            input_half: net.input_half(),
             w1,
             b1,
             w1_q,
@@ -886,28 +630,6 @@ impl InferenceNet {
         self.l1
     }
 
-    /// 特徴量版v2かどうかを返す。
-    pub fn is_v2(&self) -> bool {
-        self.input_half == INPUT_HALF_V2
-    }
-
-    /// 全計算でのv2固有特徴の適用を発火カウンタへ数える。
-    ///
-    /// perspectives は数える視点数（全計算は2、refreshは1）。
-    /// 手番特徴は手番側の視点にだけ現れるため、数える視点に
-    /// 手番側が含まれる場合に stm_perspectives で渡す。
-    fn note_full_compute_v2(&self, board: &Board, perspectives: u64, stm_perspectives: u64) {
-        if !self.is_v2() {
-            return;
-        }
-        for _ in 0..stm_perspectives {
-            note_v2_stm_applied(true);
-        }
-        for _ in 0..hand_over_cap_instances(board) * perspectives {
-            note_v2_hand_over_cap_applied(true);
-        }
-    }
-
     /// 量子化した尾部を有効化する。
     ///
     /// 以後、forward_acc は尾部（128→32→32→1）を整数演算で
@@ -922,9 +644,8 @@ impl InferenceNet {
 
     /// 局面のアキュムレータをゼロから計算する。
     pub fn accumulate(&self, board: &Board) -> Vec<f32> {
-        self.note_full_compute_v2(board, 2, 1);
         let mut acc = self.b1.clone();
-        for f in extract_features_for(board, self.input_half * 2) {
+        for f in extract_features(board) {
             self.acc_add(&mut acc, f as usize, 1.0);
         }
         acc
@@ -942,11 +663,7 @@ impl InferenceNet {
             if piece == 0 || piece.abs() == KING {
                 continue;
             }
-            let f = if self.is_v2() {
-                piece_feature_v2(perspective, king_sq, sq, piece)
-            } else {
-                piece_feature(perspective, king_sq, sq, piece)
-            };
+            let f = piece_feature(perspective, king_sq, sq, piece);
             let row = &self.w1[f * l1..(f + 1) * l1];
             for j in 0..l1 {
                 half[j] += row[j];
@@ -959,25 +676,13 @@ impl InferenceNet {
                 if count == 0 {
                     continue;
                 }
-                let f = if self.is_v2() {
-                    hand_feature_v2(perspective, is_enemy, i, count)
-                } else {
-                    hand_feature(perspective, is_enemy, i, count)
-                };
+                let f = hand_feature(perspective, is_enemy, i, count);
                 let row = &self.w1[f * l1..(f + 1) * l1];
                 for j in 0..l1 {
                     half[j] += row[j];
                 }
             }
         }
-        if self.is_v2() && board.turn == perspective {
-            let f = stm_feature(perspective);
-            let row = &self.w1[f * l1..(f + 1) * l1];
-            for j in 0..l1 {
-                half[j] += row[j];
-            }
-        }
-        self.note_full_compute_v2(board, 1, u64::from(board.turn == perspective));
         half
     }
 
@@ -987,9 +692,8 @@ impl InferenceNet {
     /// から足すため、小数で足してから丸める accumulate とは
     /// 丸め誤差の分だけずれる（評価への影響は EXP-0026 で測定）。
     pub fn accumulate_q(&self, board: &Board) -> Vec<i32> {
-        self.note_full_compute_v2(board, 2, 1);
         let mut acc = self.b1_q.clone();
-        for f in extract_features_for(board, self.input_half * 2) {
+        for f in extract_features(board) {
             self.acc_add_q(&mut acc, f as usize, 1);
         }
         acc
@@ -1009,11 +713,7 @@ impl InferenceNet {
             if piece == 0 || piece.abs() == KING {
                 continue;
             }
-            let f = if self.is_v2() {
-                piece_feature_v2(perspective, king_sq, sq, piece)
-            } else {
-                piece_feature(perspective, king_sq, sq, piece)
-            };
+            let f = piece_feature(perspective, king_sq, sq, piece);
             let row = &self.w1_q[f * l1..(f + 1) * l1];
             acc_add_row_q(&mut half, row, 1);
         }
@@ -1024,21 +724,11 @@ impl InferenceNet {
                 if count == 0 {
                     continue;
                 }
-                let f = if self.is_v2() {
-                    hand_feature_v2(perspective, is_enemy, i, count)
-                } else {
-                    hand_feature(perspective, is_enemy, i, count)
-                };
+                let f = hand_feature(perspective, is_enemy, i, count);
                 let row = &self.w1_q[f * l1..(f + 1) * l1];
                 acc_add_row_q(&mut half, row, 1);
             }
         }
-        if self.is_v2() && board.turn == perspective {
-            let f = stm_feature(perspective);
-            let row = &self.w1_q[f * l1..(f + 1) * l1];
-            acc_add_row_q(&mut half, row, 1);
-        }
-        self.note_full_compute_v2(board, 1, u64::from(board.turn == perspective));
         half
     }
 
@@ -1046,7 +736,7 @@ impl InferenceNet {
     pub fn acc_add_q(&self, acc: &mut [i32], feature: usize, sign: i32) {
         let l1 = self.l1;
         let row = &self.w1_q[feature * l1..(feature + 1) * l1];
-        let half = if feature < self.input_half { 0 } else { l1 };
+        let half = if feature < INPUT_HALF { 0 } else { l1 };
         acc_add_row_q(&mut acc[half..half + l1], row, sign);
     }
 
@@ -1114,7 +804,7 @@ impl InferenceNet {
     pub fn acc_add(&self, acc: &mut [f32], feature: usize, sign: f32) {
         let l1 = self.l1;
         let row = &self.w1[feature * l1..(feature + 1) * l1];
-        let half = if feature < self.input_half { 0 } else { l1 };
+        let half = if feature < INPUT_HALF { 0 } else { l1 };
         for (dst, v) in acc[half..half + l1].iter_mut().zip(row.iter()) {
             *dst += sign * v;
         }
@@ -1949,251 +1639,6 @@ mod tests {
         let features = extract_features(&board);
         assert_eq!(features.len(), 76);
         assert!(features.iter().all(|&f| (f as usize) < INPUT_DIM));
-    }
-
-    #[test]
-    fn v2持ち駒は従来上限超の枚数を区別する() {
-        // why: 特徴量v2の核は、歩4枚・金銀桂香2枚で頭打ちだった
-        // 持ち駒特徴が物理上限まで枚数を区別すること。上限超で
-        // 同じ特徴に潰れると拡張の意味がなくなる。飛・角は従来
-        // どおり2枚が上限であることも固定する。
-        assert_eq!((INPUT_HALF, INPUT_DIM), (4010, 8020));
-        assert_eq!((INPUT_HALF_V2, INPUT_DIM_V2), (4055, 8110));
-        for (piece, cap_v1, cap_v2) in [
-            (1, 4, 18), // 歩
-            (5, 2, 4),  // 金
-            (4, 2, 4),  // 銀
-            (3, 2, 4),  // 桂
-            (2, 2, 4),  // 香
-            (7, 2, 2),  // 飛
-            (6, 2, 2),  // 角
-        ] {
-            let order = hand_order(piece).unwrap();
-            for count in cap_v1..cap_v2 {
-                assert_ne!(
-                    hand_feature_v2(SENTE, false, order, count),
-                    hand_feature_v2(SENTE, false, order, count + 1),
-                    "piece={piece} count={count}"
-                );
-            }
-            // v1では上限超が潰れる（既存レベルの挙動不変）。
-            if cap_v2 > cap_v1 {
-                assert_eq!(
-                    hand_feature(SENTE, false, order, cap_v1),
-                    hand_feature(SENTE, false, order, cap_v1 + 1)
-                );
-            }
-        }
-        // 自分と相手の持ち駒、両視点で重ならないこと。
-        let pawn = hand_order(1).unwrap();
-        let all = [
-            hand_feature_v2(SENTE, false, pawn, 18),
-            hand_feature_v2(SENTE, true, pawn, 18),
-            hand_feature_v2(-SENTE, false, pawn, 18),
-            hand_feature_v2(-SENTE, true, pawn, 18),
-            stm_feature(SENTE),
-            stm_feature(-SENTE),
-        ];
-        for i in 0..all.len() {
-            for j in i + 1..all.len() {
-                assert_ne!(all[i], all[j]);
-            }
-        }
-        assert!(all.iter().all(|&f| f < INPUT_DIM_V2));
-    }
-
-    #[test]
-    fn v2手番特徴は手番側の視点にだけ現れる() {
-        // why: 手番特徴は「視点側が手番」のときに有効になる設計。
-        // 両視点に常時現れたり、手番で切り替わらなければ、手番の
-        // 情報は評価に入らない。
-        let sente_turn = Board::from_sfen(STARTPOS_SFEN);
-        let feats = extract_features_v2(&sente_turn);
-        assert_eq!(feats.len(), 77);
-        assert!(feats.contains(&(stm_feature(SENTE) as u32)));
-        assert!(!feats.contains(&(stm_feature(-SENTE) as u32)));
-        let gote_turn =
-            Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1");
-        let feats = extract_features_v2(&gote_turn);
-        assert!(!feats.contains(&(stm_feature(SENTE) as u32)));
-        assert!(feats.contains(&(stm_feature(-SENTE) as u32)));
-        assert!(feats.iter().all(|&f| (f as usize) < INPUT_DIM_V2));
-        // 版に合わせた抽出入口も同じ列を返す。
-        assert_eq!(extract_features_for(&gote_turn, INPUT_DIM_V2), feats);
-        assert_eq!(
-            extract_features_for(&gote_turn, INPUT_DIM),
-            extract_features(&gote_turn)
-        );
-    }
-
-    #[test]
-    fn v2への関数保存拡張は評価を変えない() {
-        // why: Lv22重みを学習初期値に使うため、拡張直後のv2
-        // ネットは上限超の持ち駒がある局面・両手番でもv1と完全
-        // 同じ評価を返さなければならない。ずれると学習の出発点が
-        // 壊れ、特徴量追加の効果と初期化のずれが混ざる。
-        let net = Network::new_with_l1(11, 256);
-        let expanded = net.expand_to_v2();
-        assert_eq!(expanded.w1.len(), INPUT_DIM_V2);
-        assert!(expanded.is_v2());
-        assert!(!net.is_v2());
-        assert_eq!(expanded.input_dim(), INPUT_DIM_V2);
-        // 手番行はゼロ、上限超バケット行は従来上限行の複製。
-        assert!(expanded.w1[stm_feature(SENTE)].iter().all(|&v| v == 0.0));
-        assert!(expanded.w1[stm_feature(-SENTE)].iter().all(|&v| v == 0.0));
-        let pawn = hand_order(1).unwrap();
-        assert_eq!(
-            expanded.w1[hand_feature_v2(SENTE, false, pawn, 18)],
-            net.w1[hand_feature(SENTE, false, pawn, 4)]
-        );
-        assert_eq!(
-            expanded.w1[hand_feature_v2(-SENTE, true, pawn, 5)],
-            net.w1[hand_feature(-SENTE, true, pawn, 4)]
-        );
-        for sfen in [
-            STARTPOS_SFEN,
-            "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1",
-            "8k/9/9/3K5/9/9/9/9/9 b 4G6P3g7p 1",
-            "8k/9/9/3K5/9/9/9/9/9 w 18P 1",
-            "8k/9/9/3K5/9/9/9/9/9 b 2R2B4S4N4L 1",
-        ] {
-            let board = Board::from_sfen(sfen);
-            let v1 = net.forward(&extract_features(&board));
-            let v2 = expanded.forward(&extract_features_v2(&board));
-            assert_eq!(v1, v2, "sfen={sfen}");
-            // 推論経路（整数アキュムレータ＋量子化尾部）でも一致する。
-            let mut infer1 = InferenceNet::from_network(&net);
-            infer1.enable_quantized_tail();
-            let mut infer2 = InferenceNet::from_network(&expanded);
-            infer2.enable_quantized_tail();
-            assert!(infer2.is_v2());
-            assert_eq!(
-                infer1.accumulate_q(&board),
-                infer2.accumulate_q(&board),
-                "sfen={sfen}"
-            );
-            assert_eq!(
-                infer1.forward_acc_q(&infer1.accumulate_q(&board)),
-                infer2.forward_acc_q(&infer2.accumulate_q(&board)),
-                "sfen={sfen}"
-            );
-            for perspective in [SENTE, -SENTE] {
-                assert_eq!(
-                    infer1.refresh_half_q(&board, perspective),
-                    infer2.refresh_half_q(&board, perspective),
-                    "sfen={sfen} perspective={perspective}"
-                );
-                assert_eq!(
-                    infer1.refresh_half(&board, perspective),
-                    infer2.refresh_half(&board, perspective),
-                    "sfen={sfen} perspective={perspective}"
-                );
-            }
-        }
-        // 既にv2なら複製を返す。
-        assert_eq!(expanded.expand_to_v2().w1, expanded.w1);
-    }
-
-    #[test]
-    fn v2手番行が非ゼロなら手番で評価が変わる() {
-        // why: 関数保存拡張では手番行がゼロのため、符号や視点の
-        // 取り違えがあっても評価一致テストでは検出できない
-        // （EXP-0044のミューテーション監査の教訓）。手番行を
-        // 非ゼロ・視点ごとに異なる値にして、手番の切り替えで
-        // 評価が変わり、refresh経路にも手番行が入ることを固定する。
-        let mut net = Network::new_with_l1(11, 32).expand_to_v2();
-        for v in net.w1[stm_feature(SENTE)].iter_mut() {
-            *v = 0.05;
-        }
-        for v in net.w1[stm_feature(-SENTE)].iter_mut() {
-            *v = -0.03;
-        }
-        let sente_turn = Board::from_sfen(STARTPOS_SFEN);
-        let gote_turn =
-            Board::from_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1");
-        let v_sente = net.forward(&extract_features_v2(&sente_turn));
-        let v_gote = net.forward(&extract_features_v2(&gote_turn));
-        assert_ne!(v_sente, v_gote);
-        // 推論の全計算・refreshでも手番行が効く（ゼロ行のネットと
-        // アキュムレータが異なる）。
-        let zero = Network::new_with_l1(11, 32).expand_to_v2();
-        let infer = InferenceNet::from_network(&net);
-        let infer_zero = InferenceNet::from_network(&zero);
-        assert_ne!(
-            infer.accumulate_q(&sente_turn),
-            infer_zero.accumulate_q(&sente_turn)
-        );
-        assert_ne!(
-            infer.refresh_half_q(&sente_turn, SENTE),
-            infer_zero.refresh_half_q(&sente_turn, SENTE)
-        );
-        // 手番でない視点のrefreshには手番行が入らない。
-        assert_eq!(
-            infer.refresh_half_q(&sente_turn, -SENTE),
-            infer_zero.refresh_half_q(&sente_turn, -SENTE)
-        );
-        assert_ne!(
-            infer.refresh_half_q(&gote_turn, -SENTE),
-            infer_zero.refresh_half_q(&gote_turn, -SENTE)
-        );
-    }
-
-    #[test]
-    fn v2重みの保存と読み戻しと行数検査() {
-        // why: 特徴量版はw1行数で判定する設計のため、v2重みを
-        // 保存して読み戻してもv2として認識され、評価が一致する
-        // ことを保証する。v1として読まれたり、想定外の行数を
-        // 黙って受け付けたりすると候補が対局で使えない。
-        let net = Network::new_with_l1(5, 32).expand_to_v2();
-        let path = std::env::temp_dir().join("shogi_nnue_test_weights_v2.json");
-        net.save(path.to_str().unwrap()).unwrap();
-        let loaded = Network::load(path.to_str().unwrap()).unwrap();
-        assert_eq!(loaded.w1.len(), INPUT_DIM_V2);
-        assert!(loaded.is_v2());
-        let board = Board::from_sfen(STARTPOS_SFEN);
-        let features = extract_features_v2(&board);
-        let diff = (net.forward(&features) - loaded.forward(&features)).abs();
-        assert!(diff < 0.01, "diff {diff}");
-        // 想定外のw1行数はエラーになる。
-        let bad = std::env::temp_dir().join("shogi_nnue_test_weights_bad_rows.json");
-        std::fs::write(&bad, "{\"w1\":[[0.0],[0.0]]}").unwrap();
-        assert!(Network::load(bad.to_str().unwrap()).is_err());
-    }
-
-    #[test]
-    fn v2発火カウンタはv2でのみ増える() {
-        // why: 判定前に「v2固有特徴が実経路で使われる」証拠を
-        // 示すためのカウンタであり、v2重みでは手番・上限超持ち駒
-        // の両方が数えられ、v1重みでは一切増えない（禁止ケース
-        // =0）ことを固定する。
-        let board = Board::from_sfen("8k/9/9/3K5/9/9/9/9/9 b 6P4G 1");
-        let v2 = InferenceNet::from_network(&Network::new_with_l1(3, 32).expand_to_v2());
-        reset_v2_firing_counters();
-        let _ = v2.accumulate_q(&board);
-        let c = v2_firing_counters();
-        assert!(c.stm > 0, "stm={}", c.stm);
-        assert!(c.hand_over_cap > 0, "hand_over_cap={}", c.hand_over_cap);
-        assert_eq!(c.forbidden, 0);
-        let v1 = InferenceNet::from_network(&Network::new_with_l1(3, 32));
-        reset_v2_firing_counters();
-        let _ = v1.accumulate_q(&board);
-        let _ = v1.refresh_half_q(&board, SENTE);
-        let c = v2_firing_counters();
-        assert_eq!((c.stm, c.hand_over_cap, c.forbidden), (0, 0, 0));
-    }
-
-    #[test]
-    fn v2学習で手番行が更新される() {
-        // why: train.rsがv2初期値を受けて学習できる前提として、
-        // 勾配更新が手番特徴行にも届くことを固定する。届かなければ
-        // 手番特徴はゼロのまま学習され、拡張の意味が半分消える。
-        let mut net = Network::new_with_l1(9, 32).expand_to_v2();
-        let board = Board::from_sfen(STARTPOS_SFEN);
-        let features = extract_features_v2(&board);
-        net.train_sample(&features, 1000.0, 0.01);
-        assert!(net.w1[stm_feature(SENTE)].iter().any(|&v| v != 0.0));
-        // 手番でない視点の手番行はこの局面では更新されない。
-        assert!(net.w1[stm_feature(-SENTE)].iter().all(|&v| v == 0.0));
     }
 
     #[test]

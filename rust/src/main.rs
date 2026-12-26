@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 
 use shogi_ai_rs::board::{self, move_to_usi, Board, STARTPOS_SFEN};
 use shogi_ai_rs::book;
-use shogi_ai_rs::nnue::{v2_firing_counters, InferenceNet, Network};
+use shogi_ai_rs::nnue::{InferenceNet, Network};
 use shogi_ai_rs::search::{
     difficulty_count, difficulty_level, Evaluator, LevelEvaluator, SearchInfo, Searcher, MATE_SCORE,
 };
@@ -346,16 +346,6 @@ fn main() {
             "go" => {
                 let bestmove = engine.go(&tokens, &mut out);
                 writeln!(out, "{}", bestmove).unwrap();
-                // 発火証拠の監視用。環境変数 SHOGI_V2_COUNTERS が
-                // 設定されている場合だけ、v2固有特徴の発火カウンタ
-                // を標準エラーへ出す（USIの標準出力は汚さない）。
-                if std::env::var_os("SHOGI_V2_COUNTERS").is_some() {
-                    let c = v2_firing_counters();
-                    eprintln!(
-                        "v2_counters stm={} hand_over_cap={} forbidden={}",
-                        c.stm, c.hand_over_cap, c.forbidden
-                    );
-                }
             }
             "d" => writeln!(out, "{}", engine.board.to_sfen()).unwrap(),
             "perft" if tokens.len() >= 2 => {
