@@ -554,11 +554,10 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv22.json"),
     },
-    // Lv23候補（ラウンド57、EXP-0068、判定前・未採用）:
+    // Lv23（ラウンド57、EXP-0068採用）:
     // 履歴キー分離＋スケール上限＋探索ごとの半減と、TT保存深さ
     // 整合化（EXP-0059定義）の束ね。評価器はLv22と同じ重み
     // （nnue_weights_lv23.json はLv22重みのコピー）。
-    // 棄却された場合はこの行ごと差し戻す。
     DifficultyLevel {
         search: SearchConfig {
             use_nmp: true,
@@ -585,6 +584,36 @@ pub static DIFFICULTY_LEVELS: &[DifficultyLevel] = &[
             ..SearchConfig::BASE
         },
         evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv23.json"),
+    },
+    // Lv24（ラウンド58、EXP-0069採用）: 探索構成はLv23と同一で、
+    // Lv23自己対局500万局面級をquiet Q1選別（334.8万局面）し
+    // λ=1/6・scale 1010で再学習した新しい重み。
+    DifficultyLevel {
+        search: SearchConfig {
+            use_nmp: true,
+            use_lmr: true,
+            use_see_ordering: true,
+            demote_losing_captures: true,
+            use_root_prev_best: true,
+            use_drop_lmr: true,
+            use_see_promotion_gain: true,
+            use_see_hand_value: true,
+            use_partial_root: true,
+            use_partial_root_lower_bound: true,
+            use_qsearch_mate1_drop: true,
+            qsearch_mate1_safe_limit: 3,
+            use_qsearch_mate1_board: true,
+            qsearch_mate1_board_safe_limit: 2,
+            qsearch_mate1_drop_any_hand: true,
+            qsearch_mate1_board_radius: 1,
+            use_lmp: true,
+            use_qsearch_tt: true,
+            use_qsearch_see_prune: true,
+            use_history_key_split: true,
+            use_tt_nominal_depth: true,
+            ..SearchConfig::BASE
+        },
+        evaluator: LevelEvaluator::QuantizedNnue("nnue_weights_lv24.json"),
     },
 ];
 
@@ -2708,7 +2737,7 @@ mod tests {
     // 差分が静かに広がると束ね判定の帰属が壊れるため固定する。
     #[test]
     fn difficulty_lv21_candidate_enables_qsearch_tt_and_see_prune_only() {
-        assert_eq!(difficulty_count(), 23);
+        assert_eq!(difficulty_count(), 24);
         assert!(difficulty_config(21).use_qsearch_tt);
         assert!(difficulty_config(21).use_qsearch_see_prune);
         for level in 1..=20 {
@@ -2730,7 +2759,7 @@ mod tests {
     // 静かに広がると判定の帰属（重みのみの差）が壊れるため固定する。
     #[test]
     fn difficulty_lv22_same_search_as_lv21_new_weights() {
-        assert_eq!(difficulty_count(), 23);
+        assert_eq!(difficulty_count(), 24);
         assert_eq!(difficulty_config(22), difficulty_config(21));
         assert_eq!(
             difficulty_level(22).evaluator,
@@ -3050,6 +3079,19 @@ mod tests {
         assert_eq!(
             difficulty_level(23).evaluator,
             LevelEvaluator::QuantizedNnue("nnue_weights_lv23.json")
+        );
+    }
+
+    // why: Lv24（ラウンド58、EXP-0069）はNNUE再学習で、探索構成は
+    // Lv23と同一で重みだけが新しい。段階表の差分が静かに広がると
+    // 判定の帰属（重みのみの差）が壊れるため固定する。
+    #[test]
+    fn difficulty_lv24_same_search_as_lv23_new_weights() {
+        assert_eq!(difficulty_count(), 24);
+        assert_eq!(difficulty_config(24), difficulty_config(23));
+        assert_eq!(
+            difficulty_level(24).evaluator,
+            LevelEvaluator::QuantizedNnue("nnue_weights_lv24.json")
         );
     }
 
