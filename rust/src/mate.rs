@@ -65,6 +65,153 @@ pub fn solve_mate(board: &mut Board, node_limit: u64) -> MateSearchResult {
     }
 }
 
+/// 深さを区切った詰み判定の結果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundedMateResult {
+    /// ちょうど何手詰めか（奇数）。受け方が最長に抵抗した場合の手数。
+    pub mate_in: u32,
+    /// `mate_in` 手以内に詰ます初手（王手）の集合。
+    /// 1つだけなら唯一解、複数なら余詰め（複数解）がある。
+    pub first_moves: Vec<u16>,
+    /// 主手順。攻め方は詰みを保ち、受け方は最長に抵抗する1本の手順で、
+    /// 長さは `mate_in` と一致する。
+    pub principal_variation: Vec<u16>,
+}
+
+/// 深さを区切って詰みを判定する。手番側を攻め方とする。
+///
+/// `max_depth` 手以内（奇数手）に詰む場合、その中で最小の手数
+/// （＝ちょうど何手詰めか）と、詰ます初手の集合、主手順を返す。
+/// 詰まなければ `None`。攻め方は王手になる合法手だけ、受け方は
+/// 全合法手で展開し、無駄合（詰みを遅らせるだけの合駒）の除外は
+/// しない。盤面は呼び出し前の状態へ戻す。
+///
+/// df-pn（`solve_mate`）との違いは、手数を厳密に確定できることと、
+/// 初手の集合（唯一解かどうか）が得られることである。逆に深さの
+/// 上限を超える詰みは判定できない。
+pub fn solve_mate_bounded(board: &mut Board, max_depth: u32) -> Option<BoundedMateResult> {
+    let mut solver = BoundedSolver {
+        attacker: board.turn,
+        memo: HashMap::new(),
+    };
+    let checking = solver.checking_moves(board);
+    if checking.is_empty() {
+        return None;
+    }
+    let mut depth = 1;
+    while depth <= max_depth {
+        let first_moves: Vec<u16> = checking
+            .iter()
+            .copied()
+            .filter(|&m| {
+                board.make_move(m);
+                let mates = solver.mate_within(board, depth - 1);
+                board.unmake_move();
+                mates
+            })
+            .collect();
+        if !first_moves.is_empty() {
+            let principal_variation = solver.principal_variation(board, depth);
+            return Some(BoundedMateResult {
+                mate_in: depth,
+                first_moves,
+                principal_variation,
+            });
+        }
+        depth += 2;
+    }
+    None
+}
+
+/// 深さ区切り判定の作業状態。局面と残り深さの組で結果を覚える。
+struct BoundedSolver {
+    attacker: i8,
+    memo: HashMap<(u64, u32), bool>,
+}
+
+impl BoundedSolver {
+    /// 王手になる合法手だけを列挙する。
+    fn checking_moves(&self, board: &mut Board) -> Vec<u16> {
+        board
+            .legal_moves()
+            .into_iter()
+            .filter(|&m| {
+                board.make_move(m);
+                let gives_check = board.in_check(-self.attacker);
+                board.unmake_move();
+                gives_check
+            })
+            .collect()
+    }
+
+    /// 残り `depth` 手以内に詰むか。攻め方の手番では王手のどれかで
+    /// 詰めば真、受け方の手番では全応手で詰む場合だけ真である。
+    /// 受け方に合法手がなければ詰んでいるので真を返す。
+    fn mate_within(&mut self, board: &mut Board, depth: u32) -> bool {
+        if depth == 0 {
+            // 受け方に合法手がなければ、残り手数が0でも詰んでいる。
+            return board.turn != self.attacker && board.legal_moves().is_empty();
+        }
+        let key = (board.hash, depth);
+        if let Some(&cached) = self.memo.get(&key) {
+            return cached;
+        }
+        let result = if board.turn == self.attacker {
+            self.checking_moves(board).into_iter().any(|m| {
+                board.make_move(m);
+                let mates = self.mate_within(board, depth - 1);
+                board.unmake_move();
+                mates
+            })
+        } else {
+            // 受け方の応手は全合法手。王手を受けていない局面が
+            // 渡されることは通常ないが、その場合も全合法手で判定する。
+            board.legal_moves().into_iter().all(|m| {
+                board.make_move(m);
+                let mates = self.mate_within(board, depth - 1);
+                board.unmake_move();
+                mates
+            })
+        };
+        self.memo.insert(key, result);
+        result
+    }
+
+    /// 主手順を取り出す。攻め方は残り手数以内に詰ます手を選び、
+    /// 受け方は手順が最も長くなる応手を選ぶ。
+    fn principal_variation(&mut self, board: &mut Board, depth: u32) -> Vec<u16> {
+        if depth == 0 || (board.turn != self.attacker && board.legal_moves().is_empty()) {
+            return Vec::new();
+        }
+        if board.turn == self.attacker {
+            for m in self.checking_moves(board) {
+                board.make_move(m);
+                let mates = self.mate_within(board, depth - 1);
+                if mates {
+                    let mut pv = vec![m];
+                    pv.extend(self.principal_variation(board, depth - 1));
+                    board.unmake_move();
+                    return pv;
+                }
+                board.unmake_move();
+            }
+            Vec::new()
+        } else {
+            let mut best: Vec<u16> = Vec::new();
+            for m in board.legal_moves() {
+                board.make_move(m);
+                let mut pv = vec![m];
+                pv.extend(self.principal_variation(board, depth - 1));
+                board.unmake_move();
+                if pv.len() > best.len() {
+                    best = pv;
+                }
+            }
+            best
+        }
+    }
+}
+
 /// proof/disproof numberの上限。合計がこれを超えたら丸める。
 const INF_PN: u32 = 1_000_000_000;
 
@@ -445,6 +592,83 @@ mod tests {
         let mut board = Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b G 1");
         let solved = solve_mate(&mut board, 100_000);
         assert_eq!(solved.result, MateResult::NoMate);
+    }
+
+    // why: 深さ区切り判定は「ちょうど1手詰め」と詰ます初手の集合を
+    // 返す契約である。問題化では唯一解かどうかが要るため、初手が
+    // 1つだけであることまで固定する。
+    #[test]
+    fn bounded_mate_in_one_with_unique_first_move() {
+        let mut board = Board::from_sfen("4k4/9/9/9/9/8B/9/9/4K4 b G 1");
+        let before = board.to_sfen();
+        let solved = solve_mate_bounded(&mut board, 5).expect("1手詰めのはず");
+        assert_eq!(board.to_sfen(), before);
+        assert_eq!(solved.mate_in, 1);
+        let first: Vec<String> = solved.first_moves.iter().map(|&m| move_to_usi(m)).collect();
+        assert_eq!(first, vec!["G*5b"]);
+        assert_eq!(solved.principal_variation.len(), 1);
+    }
+
+    // why: 3手詰めを深さ5まで許して判定しても、答えは3手でなければ
+    // ならない。「5手以内」ではなく「ちょうど何手か」が問題の手数に
+    // なるためである。主手順は最長抵抗で3手になることも固定する。
+    #[test]
+    fn bounded_mate_in_three_is_exact_even_with_deeper_limit() {
+        let mut board = Board::from_sfen("4k4/9/3R5/9/5N1P1/9/9/9/4K4 b G 1");
+        assert!(solve_mate_bounded(&mut board, 1).is_none());
+        let solved = solve_mate_bounded(&mut board, 5).expect("3手詰めのはず");
+        assert_eq!(solved.mate_in, 3);
+        assert_eq!(solved.principal_variation.len(), 3);
+        assert!(solved.first_moves.contains(&solved.principal_variation[0]));
+    }
+
+    // why: 解が2つある局面では、詰ます初手の集合に両方が入らなければ
+    // ならない。余詰め（複数解）を問題シートに明記するための材料である。
+    // この局面は G*5b（頭金）と R*5b（角に支えられた飛打ち）の
+    // どちらでも1手で詰む。
+    #[test]
+    fn bounded_mate_lists_all_mating_first_moves() {
+        let mut board = Board::from_sfen("4k4/3P5/6N2/9/9/8B/9/9/4K4 b GR 1");
+        let solved = solve_mate_bounded(&mut board, 5).expect("詰みがあるはず");
+        assert_eq!(solved.mate_in, 1);
+        let first: Vec<String> = solved.first_moves.iter().map(|&m| move_to_usi(m)).collect();
+        assert!(first.contains(&"G*5b".to_string()), "初手集合: {first:?}");
+        assert!(first.contains(&"R*5b".to_string()), "初手集合: {first:?}");
+        assert_eq!(solved.principal_variation.len(), solved.mate_in as usize);
+    }
+
+    // why: 7手詰めは深さ5の上限では返らず、深さ7を許すと
+    // ちょうど7手・唯一解として返らなければならない。要が5手詰めを
+    // 全問解けたため、7手の見逃しも抽出対象に広げるための契約である。
+    // この局面は自前で構成し、df-pn（solve_mate）でも同じ7手の
+    // 読み筋で詰みを証明できることを確認済みである。
+    #[test]
+    fn bounded_mate_in_seven_requires_deeper_limit() {
+        let mut board = Board::from_sfen("4k4/1R7/5L3/1G7/9/9/9/9/4K4 b N 1");
+        assert!(solve_mate_bounded(&mut board, 5).is_none());
+        let solved = solve_mate_bounded(&mut board, 7).expect("7手詰めのはず");
+        assert_eq!(solved.mate_in, 7);
+        assert_eq!(solved.principal_variation.len(), 7);
+        let first: Vec<String> = solved.first_moves.iter().map(|&m| move_to_usi(m)).collect();
+        assert_eq!(first, vec!["4c4b+"]);
+    }
+
+    // why: 詰みがない局面では深さ5まで読んでも None でなければ
+    // ならない。候補でない局面を候補と誤判定しないためである。
+    #[test]
+    fn bounded_mate_none_when_no_mate() {
+        let mut board = Board::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b G 1");
+        assert!(solve_mate_bounded(&mut board, 5).is_none());
+    }
+
+    // why: 要が後手の局でも抽出するため、後手が攻め方の1手詰めを
+    // 判定できることを固定する。
+    #[test]
+    fn bounded_mate_for_gote_attacker() {
+        let mut board = Board::from_sfen("4k4/9/9/8b/9/9/9/9/4K4 w g 1");
+        let solved = solve_mate_bounded(&mut board, 5).expect("後手の1手詰めのはず");
+        assert_eq!(solved.mate_in, 1);
+        assert_eq!(move_to_usi(solved.principal_variation[0]), "G*5h");
     }
 
     // why: ノード上限に達したら、詰み・詰みなしのどちらとも
